@@ -1,4 +1,5 @@
 import json
+import re
 import snappi
 from snappi_ixnetwork.timer import Timer
 from snappi_ixnetwork.logger import get_ixnet_logger
@@ -3084,7 +3085,7 @@ class TrafficItem(CustomField):
         properties = update_flows_config.property_names or ["size", "rate"]
         for flow in update_flows_config.flows:
             hl = self._api._ixnetwork.Traffic.TrafficItem.find(
-                Name=flow.name
+                Name="^%s$" % re.escape(flow.name)
             ).HighLevelStream.find()
             if "size" in properties:
                 self._update_size(hl, flow.size)
