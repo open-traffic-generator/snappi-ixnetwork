@@ -112,6 +112,20 @@ class Mka(Base):
                     else None
                 )
                 instances.append((port_name, kay))
+        # LAG member ports. IxNetwork has one per port entry for the LAG,
+        # which is named after the LAG.
+        for lag in items(config.lags):
+            for port in items(lag.get("ports")):
+                macsec = port.get("macsec")
+                secy = macsec.get("secure_entity") if macsec else None
+                protocol = (
+                    secy.get("key_generation_protocol") if secy else None
+                )
+                if protocol is None or protocol.choice != "mka":
+                    continue
+                kay = protocol.get("mka")
+                if kay is not None:
+                    instances.append((lag.get("name"), kay))
         return instances
 
     @staticmethod

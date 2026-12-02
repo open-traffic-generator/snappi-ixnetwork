@@ -1,6 +1,7 @@
 from snappi_ixnetwork.device import macsec_hw
 from snappi_ixnetwork.device.utils import items
 from snappi_ixnetwork.device.macsec import Macsec
+from snappi_ixnetwork.device.lag_macsec import LagMacsec
 from snappi_ixnetwork.timer import Timer
 import time
 
@@ -377,7 +378,58 @@ class ProtocolMetrics(object):
             time.sleep(0.5)
             count += 1
 
-    def _port_names_from_devices(self):
+    def _lag_members(self, protocol):
+        """LAG macsec or mka members that the request selects, as
+        {lag name: [(member port, name)]}. LAG macsec is always hardware."""
+        kind = "kay" if protocol == "mka" else "secy"
+        if protocol not in ("mka", "macsec", "macsec_hw"):
+            return {}
+        members = LagMacsec.member_names(self._api.snappi_config, kind)
+        if len(self.device_names) == 0:
+            return members
+        selected = {}
+        for lag_name, lag_members in members.items():
+            chosen = [m for m in lag_members if m[1] in self.device_names]
+            if len(chosen) > 0:
+                selected[lag_name] = lag_members
+        return selected
+
+    def _resolve_lag_row(self, data, lag_members):
+        """Rename a statistics row of a LAG node to its member's name. Rows
+        of devices are left alone."""
+        if len(lag_members) == 0:
+            return data
+        config = self._api.snappi_config
+        if data.get("Device Group") in [d.name for d in config.devices]:
+            return data
+        name = LagMacsec.resolve_metric_row(data, lag_members)
+        if name is not None:
+            data["Device Group"] = name
+        elif data.get("Device Group") in lag_members:
+            self._api.warning(
+                "Could not tell which member of lag %s the statistics row "
+                "(Device# %s) belongs to, the row is skipped"
+                % (data.get("Device Group"), data.get("Device#"))
+            )
+        return data
+
+    @staticmethod
+    def _dedupe_rows(rows):
+        """One row per name. IxNetwork can return a LAG node's session more
+        than once (the OTG hardware implementation sees the same), the first
+        one wins."""
+        seen = set()
+        result = []
+        for row in rows:
+            name = row.get("name")
+            if name is not None:
+                if name in seen:
+                    continue
+                seen.add(name)
+            result.append(row)
+        return result
+
+    def _port_names_from_devices(self, lag_members=None):
         config = self._api.snappi_config
         if len(self.device_names) == 0:
             port_list = [p.name for p in config.ports]
@@ -392,6 +444,8 @@ class ProtocolMetrics(object):
             for eth in ethernets:
                 if eth.get("connection") is not None:
                     port_list.append(eth.get("connection").get("port_name"))
+        for members in (lag_members or {}).values():
+            port_list.extend(port for port, _ in members)
         return port_list
 
     def _do_drill_down(self, view, per_port, row_index, drill_option):
@@ -433,7 +487,8 @@ class ProtocolMetrics(object):
 
     def _get_per_device_group_stats(self, protocol):
         ports, v = self._port_list_in_per_port(protocol)
-        config_ports = self._port_names_from_devices()
+        lag_members = self._lag_members(protocol)
+        config_ports = self._port_names_from_devices(lag_members)
         indices = set(
             [ports.index(p) for p in list(set(config_ports)) if p in ports]
         )
@@ -465,6 +520,7 @@ class ProtocolMetrics(object):
             for value in values:
                 row_dt = dict()
                 data = dict(zip(columns, value[0]))
+                data = self._resolve_lag_row(data, lag_members)
                 for col in column_names:
                     sn, ixn, typ = col[:3]
                     skip = False if len(col) <= 3 else col[-1]
@@ -492,6 +548,11 @@ class ProtocolMetrics(object):
             self.device_names = [
                 d.name for d in self._api.snappi_config.devices
             ]
+            for kind in ("secy", "kay"):
+                for members in LagMacsec.member_names(
+                    self._api.snappi_config, kind
+                ).values():
+                    self.device_names.extend(name for _, name in members)
         if data["Device Group"] not in self.device_names:
             return
         if skip:
@@ -602,8 +663,11 @@ class ProtocolMetrics(object):
                 if key == "macsec_hw":
                     self._fill_session_state(key, key_rows)
                 rows.extend(key_rows)
-            return rows
-        return self._filter_stats(protocol)
+            return self._dedupe_rows(rows)
+        rows = self._filter_stats(protocol)
+        if protocol == "mka":
+            rows = self._dedupe_rows(rows)
+        return rows
 
     def _fill_session_state(self, protocol, rows):
         """Some IxNetwork builds have no Status column in the hardware
@@ -657,5 +721,8 @@ class ProtocolMetrics(object):
                 )
                 if key not in keys:
                     keys.append(key)
+        # LAG macsec is always the hardware engine
+        if len(self._lag_members("macsec_hw")) > 0 and "macsec_hw" not in keys:
+            keys.append("macsec_hw")
         # no MACsec device selected: keep the previous behaviour
         return keys if len(keys) > 0 else ["macsec"]
