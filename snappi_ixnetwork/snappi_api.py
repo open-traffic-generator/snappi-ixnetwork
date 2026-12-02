@@ -15,6 +15,7 @@ from snappi_ixnetwork.lag import Lag
 from snappi_ixnetwork.objectdb import IxNetObjects
 from snappi_ixnetwork.ping import Ping
 from snappi_ixnetwork.protocolmetrics import ProtocolMetrics
+from snappi_ixnetwork.lag_metrics import LagMetrics
 from snappi_ixnetwork.resourcegroup import ResourceGroup
 from snappi_ixnetwork.timer import Timer
 from snappi_ixnetwork.trafficitem import TrafficItem
@@ -109,6 +110,7 @@ class Api(snappi.Api):
         self.capture = Capture(self)
         self.ping = Ping(self)
         self.protocol_metrics = ProtocolMetrics(self)
+        self.lag_metrics = LagMetrics(self)
         self.resource_group = ResourceGroup(self)
         self.do_compact = False
         self._dev_compacted = {}
@@ -616,12 +618,12 @@ class Api(snappi.Api):
                 metric_res.egress_only_tracking_metrics.deserialize(response)
                 return metric_res
             if request.get("choice") == "lag":
-                response = self.traffic_item.results(request.lag)
+                response = self.lag_metrics.results(request.lag)
                 metric_res = self.metrics_response()
                 metric_res.lag_metrics.deserialize(response)
                 return metric_res
             if request.get("choice") == "lacp":
-                response = self.traffic_item.results(request.lacp)
+                response = self.lag_metrics.lacp_results(request.lacp)
                 metric_res = self.metrics_response()
                 metric_res.lacp_metrics.deserialize(response)
                 return metric_res
