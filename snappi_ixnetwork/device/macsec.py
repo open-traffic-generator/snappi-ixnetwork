@@ -653,7 +653,7 @@ class Macsec(Base):
                 if ipv4_gateway_mac is None:
                     raise Exception(
                         "IPv4 gateway mac not configured for IPv4 address %s on ethernet %s"
-                        % (ethernet_name, ipv4_address)
+                        % (ipv4_address, ethernet_name)
                     )
                 elif (
                     not ipv4_gateway_mac.choice == "value"
@@ -661,7 +661,7 @@ class Macsec(Base):
                 ):
                     raise Exception(
                         "IPv4 gateway static mac not configured for IPv4 address %s on ethernet %s"
-                        % (ethernet_name, ipv4_address)
+                        % (ipv4_address, ethernet_name)
                     )
                 ipv4_gateway_static_mac = ipv4_addresses[0].gateway_mac.value
                 ixn_staticmacsec["sourceIp"] = self.multivalue(ipv4_address)
