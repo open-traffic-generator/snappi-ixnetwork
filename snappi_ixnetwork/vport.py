@@ -126,15 +126,14 @@ class Vport(object):
         ("bytes_rx", "Bytes Rx.", int),
         ("bytes_tx_rate", "Bytes Tx. Rate", float),
         ("bytes_rx_rate", "Bytes Rx. Rate", float),
-        # ('pfc_class_0_frames_rx', 'Rx Pause Priority Group 0 Frames', int),
-        # ('pfc_class_1_frames_rx', 'Rx Pause Priority Group 1 Frames', int),
-        # ('pfc_class_2_frames_rx', 'Rx Pause Priority Group 2 Frames', int),
-        # ('pfc_class_3_frames_rx', 'Rx Pause Priority Group 3 Frames', int),
-        # ('pfc_class_4_frames_rx', 'Rx Pause Priority Group 4 Frames', int),
-        # ('pfc_class_5_frames_rx', 'Rx Pause Priority Group 5 Frames', int),
-        # ('pfc_class_6_frames_rx', 'Rx Pause Priority Group 6 Frames', int),
-        # ('pfc_class_7_frames_rx', 'Rx Pause Priority Group 7 Frames', int),
     ]
+
+    # IxNetwork "Port Statistics" column holding the received PFC pause frame
+    # count for a priority group; %d is the priority group number (0-7). These
+    # feed the nested port metric structure pfc.priority_groups[] =
+    # {priority_group, frames_rx}, reported only for the groups in effect on
+    # the port (see _pfc_groups_for_port).
+    _PFC_RX_FRAMES_COLUMN = "Rx Pause Priority Group %d Frames"
 
     def __init__(self, ixnetworkapi):
         self._api = ixnetworkapi
@@ -848,6 +847,35 @@ class Vport(object):
             else:
                 row[column_type] = column_value
 
+    def _include_pfc(self):
+        """Return True when PFC counters should be included in the port
+        result, i.e. all columns are requested (empty column_names) or the
+        'pfc' column is explicitly selected."""
+        return len(self._column_names) == 0 or "pfc" in self._column_names
+
+    def _pfc_groups_for_port(self, port_name):
+        """Return the sorted PFC priority groups in effect on the named port,
+        i.e. the distinct groups that priorities are assigned to through
+        layer1[].flow_control.ieee_802_1qbb.pfc_class_N. Empty when the port
+        is not configured for IEEE 802.1Qbb PFC."""
+        layer1_config = self._api.snappi_config.get("layer1")
+        if layer1_config is None:
+            return []
+        for layer1 in layer1_config:
+            if port_name not in layer1.port_names:
+                continue
+            flow_control = layer1.get("flow_control")
+            if flow_control is None or flow_control.choice != "ieee_802_1qbb":
+                return []
+            pfc = flow_control.get("ieee_802_1qbb", with_default=True)
+            groups = []
+            for priority in range(8):
+                group = getattr(pfc, "pfc_class_%d" % priority)
+                if group is not None and group not in groups:
+                    groups.append(group)
+            return sorted(groups)
+        return []
+
     def results(self, request):
         """Return port results"""
 
@@ -911,6 +939,15 @@ class Vport(object):
             # in an event of unwanted exceptions
             for ext_name, _, typ in self._RESULT_COLUMNS:
                 self._set_result_value(port_row, ext_name, 0, typ)
+            if self._include_pfc():
+                pfc_groups = self._pfc_groups_for_port(vport["name"])
+                if pfc_groups:
+                    port_row["pfc"] = {
+                        "priority_groups": [
+                            {"priority_group": group, "frames_rx": 0}
+                            for group in pfc_groups
+                        ]
+                    }
 
             port_rows[vport["name"]] = port_row
 
@@ -938,4 +975,19 @@ class Vport(object):
                         "Could not set result value for column "
                         "'%s': %s" % (ext_name, e)
                     )
+            if self._include_pfc():
+                for group in port_row.get("pfc", {}).get(
+                    "priority_groups", []
+                ):
+                    int_name = (
+                        self._PFC_RX_FRAMES_COLUMN % group["priority_group"]
+                    )
+                    try:
+                        group["frames_rx"] = int(row[int_name])
+                    except Exception as e:
+                        self.logger.warning(
+                            "Could not set PFC result value for column "
+                            "'%s': %s" % (int_name, e)
+                        )
+                        group["frames_rx"] = 0
         return list(port_rows.values())
