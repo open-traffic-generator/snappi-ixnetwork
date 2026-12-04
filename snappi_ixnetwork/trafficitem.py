@@ -1518,6 +1518,9 @@ class TrafficItem(CustomField):
                 self._configure_payload(
                     tr_item["configElement"], flow.get("payload", True)
                 )
+                self._api.ultra_ethernet.configure_flow(
+                    tr_item["configElement"], flow
+                )
                 # IxNetwork does not generate highLevelStream entries for VXLAN
                 # traffic items. Until IxNetwork resolves this, default the
                 # stream count to 1 when the key is absent.
@@ -3361,6 +3364,9 @@ class TrafficItem(CustomField):
                 )
                 self._configure_payload(
                     tr_item["configElement"], flow.get("payload", True)
+                )
+                self._api.ultra_ethernet.configure_flow(
+                    tr_item["configElement"], flow
                 )
                 # IxNetwork does not generate highLevelStream entries for VXLAN
                 # traffic items. Until IxNetwork resolves this, default the
