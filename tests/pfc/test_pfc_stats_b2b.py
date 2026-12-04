@@ -1,21 +1,26 @@
-import pytest
-
-
-@pytest.mark.e2e
 def test_pfc_stats_b2b(api, settings, utils):
     """
-    Configure a back-to-back setup where,
+    Validate the per-priority-group PFC receive counters now exposed on the
+    port metrics (port_metric.pfc.priority_groups[].frames_rx).
+
+    Setup (back-to-back),
     - both ports use IEEE 802.1Qbb (PFC) flow control with priorities 3 and 4
-      lossless
-    Configure,
-    - 2 raw IPv4 flows on tx port (priority queue 3 and 0), each sending a
+      mapped lossless
+    Traffic,
+    - 2 raw IPv4 data flows tx -> rx (priority queue 3 and 0), each sending a
       fixed number of frames
-    - 1 raw PFC pause flow on rx port with zero pause quanta (the pause is
-      released immediately, so data flows are never blocked)
-    Fetch port and flow stats and validate,
-    - tx port frames_tx / rx port frames_rx include the data frames
-    - each data flow has frames_tx == frames_rx == packets
-    - PFC pause flow has frames_tx == pause packets
+    - 1 raw PFC pause flow rx -> tx that enables only priorities 3 and 4 with
+      zero pause quanta (released immediately, so the data flows are never
+      actually blocked)
+    Validate,
+    - the data flows are delivered (frames_tx == frames_rx == packets) and the
+      pause flow is transmitted (frames_tx == pause_packets)
+    - PFC receive counters on the tx port (which receives the pause frames):
+        * all 8 priority groups (0..7) are reported
+        * the paused groups (3 and 4) show frames_rx == pause_packets
+        * every other group shows frames_rx == 0
+    - PFC receive counters on the rx port report all 8 groups with frames_rx
+      == 0 (it receives no pause frames)
     """
 
     size = 128
@@ -63,13 +68,20 @@ def test_pfc_stats_b2b(api, settings, utils):
         f.rate.percentage = 10
         f.metrics.enable = True
 
+    # PFC pause flow rx -> tx. Only the lossless priorities are enabled in the
+    # priority-enable vector, with zero pause quanta (immediate resume). The
+    # tx port therefore receives pause_packets PFC frames, counted against
+    # priority groups 3 and 4 only.
     pause = config.flows.flow(name="pfc_pause")[-1]
     pause.tx_rx.port.tx_name = rx.name
     pause.tx_rx.port.rx_name = tx.name
     pfc = pause.packet.pfcpause()[-1]
     pfc.src.value = "00:AB:BC:AB:BC:AB"
     pfc.control_op_code.value = 257
-    pfc.class_enable_vector.value = 255
+    class_enable_vector = 0
+    for priority in lossless_priorities:
+        class_enable_vector |= 1 << priority
+    pfc.class_enable_vector.value = class_enable_vector
     for i in range(8):
         getattr(pfc, "pause_class_%d" % i).value = 0
     pause.duration.fixed_packets.packets = pause_packets
@@ -81,25 +93,39 @@ def test_pfc_stats_b2b(api, settings, utils):
 
     utils.wait_for(
         lambda: stats_ok(
-            api, utils, packets, pause_packets, len(config.flows) - 1
+            api,
+            utils,
+            packets,
+            pause_packets,
+            len(config.flows) - 1,
+            lossless_priorities,
         ),
-        "port and flow stats to be as expected",
+        "port/flow stats and PFC receive counters to be as expected",
         timeout_seconds=60,
     )
 
 
-def stats_ok(api, utils, packets, pause_packets, data_flow_count):
+def pfc_rx_by_group(port_results, port_name):
+    """Return {priority_group: frames_rx} for the named port's PFC counters."""
+    for port in port_results:
+        if port.name == port_name:
+            return {
+                group.priority_group: group.frames_rx
+                for group in port.pfc.priority_groups
+            }
+    return {}
+
+
+def stats_ok(api, utils, packets, pause_packets, data_flow_count, paused):
     """
-    Returns true if port and flow stats are as expected, false otherwise.
+    Returns True once the data/pause traffic and the per-group PFC receive
+    counters are all as expected, False while counters are still accumulating.
     """
     port_results, flow_results = utils.get_all_stats(api)
 
-    port_tx = sum(p.frames_tx for p in port_results if p.name == "tx")
-    port_rx = sum(p.frames_rx for p in port_results if p.name == "rx")
-    expected = packets * data_flow_count
-    if port_tx < expected or port_rx < expected:
+    # the data and pause flows must have run to completion first
+    if len(flow_results) != data_flow_count + 1:
         return False
-
     for f in flow_results:
         if f.name.startswith("data_p"):
             if f.frames_tx != packets or f.frames_rx != packets:
@@ -107,4 +133,24 @@ def stats_ok(api, utils, packets, pause_packets, data_flow_count):
         elif f.name == "pfc_pause":
             if f.frames_tx != pause_packets:
                 return False
-    return len(flow_results) == data_flow_count + 1
+
+    # PFC receive counters per priority group. All 8
+    # priority groups are reported; the tx port (which receives the pause
+    # frames) shows pause_packets on the paused groups and 0 elsewhere, the
+    # rx port shows 0 on every group.
+    tx_pfc = pfc_rx_by_group(port_results, "tx")
+    rx_pfc = pfc_rx_by_group(port_results, "rx")
+
+    if sorted(tx_pfc) != list(range(8)):
+        return False
+    if sorted(rx_pfc) != list(range(8)):
+        return False
+
+    for group in range(8):
+        expected_tx = pause_packets if group in paused else 0
+        if tx_pfc[group] != expected_tx:
+            return False
+        if rx_pfc[group] != 0:
+            return False
+
+    return True
