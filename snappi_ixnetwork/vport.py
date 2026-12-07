@@ -102,6 +102,17 @@ class Vport(object):
         "mode_rocev2": "rocev2",
     }
 
+    # vport types exposing l1Config/<type>/pfcPauseGeneration
+    _PFC_PAUSE_GENERATION_TYPES = [
+        "starFourHundredGigLan",
+        "aresOneFourHundredGigLan",
+        "aresOneM",
+        "aresOne1600G",
+        "inpt800G",
+        "inpt1600G",
+    ]
+    _PFC_PAUSE_DEST_ADDRESS = "01:80:C2:00:00:01"
+
     # aggregation modes containing these are never selected as mode_default
     _NON_DEFAULT_MODE_KEYWORDS = ["macsec", "highstream", "rocev2"]
 
@@ -487,6 +498,8 @@ class Vport(object):
             return
         self._set_fcoe(vport, layer1, imports)
 
+        self._set_pfc_pause_generation(vport, layer1, imports)
+
         self._set_auto_negotiation(vport, layer1, imports)
 
     def _set_card_resource_mode(self, vport, layer1, imports):
@@ -717,6 +730,90 @@ class Vport(object):
                     + vport["type"].replace("Fcoe", ""),
                     "enableAutoNegotiation": layer1.get(
                         "auto_negotiate", with_default=True
+                    ),
+                }
+            )
+
+    @staticmethod
+    def _dscp_ranges(values):
+        """Collapse DSCP values into a range string, [0,1,2,5] -> '0-2,5'"""
+        ranges = []
+        start = prev = None
+        for value in sorted(set(values)):
+            if start is None:
+                start = prev = value
+            elif value == prev + 1:
+                prev = value
+            else:
+                ranges.append((start, prev))
+                start = prev = value
+        if start is not None:
+            ranges.append((start, prev))
+        return ",".join(
+            str(lo) if lo == hi else "%d-%d" % (lo, hi) for lo, hi in ranges
+        )
+
+    def _set_pfc_pause_generation(self, vport, layer1, imports):
+        """Set /vport/l1Config/<type>/pfcPauseGeneration
+
+        A layer1 without pfc_pause_generation explicitly disables the
+        feature on ports whose vport type supports it so that state from a
+        previous config does not linger.
+        """
+        pfc = layer1.get("pfc_pause_generation")
+        l1_type = vport["type"].replace("Fcoe", "")
+        supported = l1_type in Vport._PFC_PAUSE_GENERATION_TYPES
+        if pfc is None:
+            if supported:
+                imports.append(
+                    {
+                        "xpath": "%s/l1Config/%s/pfcPauseGeneration"
+                        % (vport["xpath"], l1_type),
+                        "enablePFCPause": False,
+                    }
+                )
+            return
+        if supported is False:
+            raise TypeError(
+                "pfc_pause_generation is not supported on port %s "
+                "(vport type %s)" % (vport["name"], vport["type"])
+            )
+        xpath = "%s/l1Config/%s/pfcPauseGeneration" % (vport["xpath"], l1_type)
+        source_address = pfc.get("source_address")
+        generation = {
+            "xpath": xpath,
+            "enablePFCPause": True,
+            "destAddress": Vport._PFC_PAUSE_DEST_ADDRESS,
+            "highThreshold": pfc.get("high_threshold", with_default=True),
+            "lowThreshold": pfc.get("low_threshold", with_default=True),
+        }
+        if source_address is not None:
+            generation["srcAddress"] = source_address
+        imports.append(generation)
+        configured = {}
+        for entry in pfc.priorities:
+            configured[entry.priority] = entry
+        # IxNetwork exposes a fixed list of 8 priorities, 1-based in xpath
+        for priority in range(8):
+            priority_xpath = "%s/priority[%d]" % (xpath, priority + 1)
+            entry = configured.get(priority)
+            if entry is None:
+                imports.append(
+                    {"xpath": priority_xpath, "enablePFCPriority": False}
+                )
+                continue
+            classifier = entry.get("classifier", with_default=True)
+            dscp_values = classifier.dscp.get("values")
+            imports.append(
+                {
+                    "xpath": priority_xpath,
+                    "enablePFCPriority": True,
+                    "consumptionRate": entry.get(
+                        "consumption_rate", with_default=True
+                    ),
+                    "bufferSize": entry.get("buffer_size", with_default=True),
+                    "dscpMapping": Vport._dscp_ranges(
+                        dscp_values if dscp_values is not None else []
                     ),
                 }
             )
