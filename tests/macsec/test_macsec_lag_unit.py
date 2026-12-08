@@ -625,6 +625,71 @@ def test_mka_node_per_member_values_become_lists():
     assert "keyServerPriority" not in imports[0]
 
 
+def _entry(imports, node, attribute):
+    """The multivalue entry that writes attribute on node."""
+    source = "/multivalue[@source = '%s %s']" % (node, attribute)
+    found = [i for i in imports if i["xpath"].startswith(source + "/")]
+    assert len(found) == 1, "%s not written as a multivalue" % attribute
+    return found[0]
+
+
+MKA_NODE = "/lag[1]/protocolStack/ethernet[1]/mka[1]"
+MKA_PLAIN = {
+    "mkaLifeTime",
+    "keyType",
+    "cakCount",
+    "rekeyMode",
+    "rekeyBehaviour",
+    "periodicRekeyInterval",
+}
+
+
+def test_mka_shared_values_are_written_as_multivalues():
+    """QA 2026-12-08: IxNetwork ignores a plain value for a multivalue
+    attribute, so only the six plain attributes may be in the node entry."""
+    config, lag = _mka_lag()
+    for port in lag.ports:
+        kay = port.macsec.secure_entity.key_generation_protocol.mka
+        kay.basic.key_derivation_function = "aes_cmac_256"
+        kay.basic.actor_priority = 20
+        kay.key_server.cipher_suite = "gcm_aes_256"
+        kay.key_server.confidentialty_offset = (
+            "confidentiality_offset_30_octets"
+        )
+    imports, _ = LagMacsec.mka_imports("/lag[1]", lag.ports)
+    plain = imports[0]
+    assert plain["xpath"] == MKA_NODE
+    assert set(plain) - {"xpath"} <= MKA_PLAIN
+    expected = {
+        "keyDerivationFunction": "aescmac256",
+        "cipherSuite": "aes256",
+        "confidentialityOffset": "confidentialityoffset30octets",
+        "keyServerPriority": 20,
+    }
+    for attribute, value in expected.items():
+        entry = _entry(imports, MKA_NODE, attribute)
+        assert entry["xpath"].endswith("/singleValue")
+        assert entry["value"] == value
+    # no multivalue attribute is left in the plain entry
+    assert plain["keyType"] == "psk"
+
+
+def test_mka_single_member_children_are_multivalues():
+    config, lag = _mka_lag(ports=1, psks=1)
+    _, children = LagMacsec.mka_imports("/lag[1]", lag.ports)
+    pushed = LagMacsec.mka_child_imports("/lag[1]", children)
+    cak = MKA_NODE + "/cakCache[1]"
+    tx = MKA_NODE + "/txChannels[1]"
+    # children values are always lists (member port major), one entry here
+    assert _entry(pushed, cak, "cakName")["values"] == ["cak-0-0"]
+    assert _entry(pushed, cak, "cakValue128")["values"] == [CAK128[:-1] + "0"]
+    assert _entry(pushed, tx, "systemId")["values"] == ["00:00:00:00:00:01"]
+    assert _entry(pushed, tx, "portId")["values"] == [1]
+    plain = [i for i in pushed if "multivalue" not in i["xpath"]]
+    for entry in plain:
+        assert set(entry) - {"xpath"} <= {"overlappingKeys"}
+
+
 def test_mka_children_are_member_port_major():
     config, lag = _mka_lag()
     _, children = LagMacsec.mka_imports("/lag[1]", lag.ports)
@@ -1132,3 +1197,66 @@ def test_device_on_a_plain_port_is_not_taken_for_a_lag():
     connection.choice = "port_name"
     connection.port_name = "some_port"
     assert LagMacsec._endpoint_lags(config) == {}
+
+
+def test_requested_values_reads_multivalue_entries_of_one_node():
+    config, lag = _mka_lag()
+    imports, _ = LagMacsec.mka_imports("/lag[1]", lag.ports)
+    requested = LagMacsec.requested_values(imports, MKA_NODE)
+    assert requested["keyDerivationFunction"] == "aescmac128"
+    assert requested["keyServerPriority"] == [16, 17]
+    assert "keyType" not in requested
+    assert LagMacsec.requested_values(imports, "/lag[2]/x") == {}
+
+
+def test_unapplied_reports_values_that_differ():
+    requested = {
+        "keyDerivationFunction": "aescmac256",
+        "keyServerPriority": [16, 17],
+        "cipherSuite": "aes256",
+        "mkaVersion": 1,
+    }
+    read = {
+        "keyDerivationFunction": ["aescmac128", "aescmac128"],
+        "keyServerPriority": ["16", "17"],
+        "cipherSuite": ["AES256", "aes256"],
+    }
+    messages = LagMacsec.unapplied(requested, read)
+    assert len(messages) == 1
+    assert "keyDerivationFunction" in messages[0]
+    assert "aescmac128" in messages[0]
+
+
+def test_unapplied_ignores_unreadable_and_mismatched_length():
+    assert LagMacsec.unapplied({"a": [1, 2]}, {}) == []
+    assert LagMacsec.unapplied({"a": [1, 2, 3]}, {"a": ["1", "2"]}) == []
+
+
+def test_lag_warns_when_a_value_is_not_applied():
+    from snappi_ixnetwork.lag import Lag
+
+    class Prop(object):
+        def __init__(self, values):
+            self.Values = values
+
+    class Node(object):
+        KeyDerivationFunction = Prop(["aescmac128", "aescmac128"])
+        CipherSuite = Prop(["aes256", "aes256"])
+
+    class Api(object):
+        def __init__(self):
+            self.warnings = []
+
+        def warning(self, message):
+            self.warnings.append(message)
+
+    lag = Lag.__new__(Lag)
+    lag._api = Api()
+    requested = [
+        LagMacsec.multivalue(MKA_NODE, "keyDerivationFunction", "aescmac256"),
+        LagMacsec.multivalue(MKA_NODE, "cipherSuite", "aes256"),
+    ]
+    lag._warn_unapplied("lag1", Node(), MKA_NODE, requested)
+    assert len(lag._api.warnings) == 1
+    assert "lag1" in lag._api.warnings[0]
+    assert "keyDerivationFunction" in lag._api.warnings[0]

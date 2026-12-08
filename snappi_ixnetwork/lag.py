@@ -387,9 +387,20 @@ class Lag(object):
                     "Lag %s: IxNetwork did not create the macsec node after "
                     "LagL23Protocol was set" % lag.name,
                 )
-            self._import_checked(
-                LagMacsec.node_imports(lag_xpath, ports), lag.name
-            )
+            node_imports = LagMacsec.node_imports(lag_xpath, ports)
+            self._import_checked(node_imports, lag.name)
+            try:
+                self._warn_unapplied(
+                    lag.name,
+                    ixn_eth.Macsec.find(),
+                    lag_xpath + "/protocolStack/ethernet[1]/macsec[1]",
+                    node_imports,
+                )
+            except Exception as err:
+                self._api.warning(
+                    "Lag %s: could not read back the macsec values: %s"
+                    % (lag.name, err)
+                )
             if mka:
                 self._mka_config(lag, ixn_eth, lag_xpath)
             else:
@@ -408,9 +419,55 @@ class Lag(object):
             )
         imports, children = LagMacsec.mka_imports(lag_xpath, lag.ports)
         self._import_checked(imports, lag.name)
-        self._import_checked(
-            LagMacsec.mka_child_imports(lag_xpath, children), lag.name
-        )
+        child_imports = LagMacsec.mka_child_imports(lag_xpath, children)
+        self._import_checked(child_imports, lag.name)
+        try:
+            self._read_back_mka(
+                lag.name, ixn_eth, lag_xpath, imports, child_imports, children
+            )
+        except Exception as err:
+            self._api.warning(
+                "Lag %s: could not read back the MKA values: %s"
+                % (lag.name, err)
+            )
+
+    def _read_back_mka(
+        self, lag_name, ixn_eth, lag_xpath, imports, child_imports, children
+    ):
+        node_xpath = lag_xpath + "/protocolStack/ethernet[1]/mka[1]"
+        ixn_mka = ixn_eth.Mka.find()
+        self._warn_unapplied(lag_name, ixn_mka, node_xpath, imports)
+        for name in children:
+            self._warn_unapplied(
+                lag_name,
+                getattr(ixn_mka, name[0].upper() + name[1:]).find(),
+                "%s/%s[1]" % (node_xpath, name),
+                child_imports,
+            )
+
+    def _warn_unapplied(self, lag_name, ixn_node, node_xpath, imports):
+        """ImportConfig returns no errata for a value it ignores (a plain
+        value for a multivalue attribute), so read back what was written
+        and warn about any difference. Never fails the push."""
+        requested = LagMacsec.requested_values(imports, node_xpath)
+        read = {}
+        for attribute in requested:
+            prop = getattr(
+                ixn_node, attribute[0].upper() + attribute[1:], None
+            )
+            if prop is None or not hasattr(prop, "Values"):
+                continue
+            try:
+                read[attribute] = prop.Values
+            except Exception as err:
+                self._api.warning(
+                    "Lag %s: could not read back %s: %s"
+                    % (lag_name, attribute, err)
+                )
+        for message in LagMacsec.unapplied(requested, read):
+            self._api.warning(
+                "Lag %s: value not applied, %s" % (lag_name, message)
+            )
 
     def _import_checked(self, imports, lag_name):
         if not self._import(imports):

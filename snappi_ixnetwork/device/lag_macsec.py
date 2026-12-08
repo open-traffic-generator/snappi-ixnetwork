@@ -16,6 +16,8 @@ Key generation: ``static_key`` (SAK pools on the macsec node) or ``mka``
 ports of a LAG use the same one.
 """
 
+import re
+
 from snappi_ixnetwork.device.macsec import Macsec
 from snappi_ixnetwork.device.macsec_hw import MacsecHw
 from snappi_ixnetwork.device.base import MultiValue
@@ -699,6 +701,46 @@ class LagMacsec(object):
             return {"xpath": "{0}/valueList".format(xpath), "values": value}
         return {"xpath": "{0}/singleValue".format(xpath), "value": value}
 
+    _MV_SOURCE = re.compile(r"^/multivalue\[@source = '(.*) (\w+)'\]/")
+
+    @staticmethod
+    def requested_values(imports, node_xpath):
+        """{attribute: value or list} written as multivalues on node_xpath
+        by these ImportConfig entries."""
+        requested = {}
+        for entry in imports:
+            found = LagMacsec._MV_SOURCE.match(entry["xpath"])
+            if found is None or found.group(1) != node_xpath:
+                continue
+            requested[found.group(2)] = (
+                entry["values"] if "values" in entry else entry["value"]
+            )
+        return requested
+
+    @staticmethod
+    def unapplied(requested, read):
+        """Messages for attributes whose read back values differ from the
+        requested ones. read is {attribute: [value per member]}; attributes
+        missing from read are skipped. A single requested value applies to
+        every member. Case is ignored (IxNetwork normalises enums)."""
+        messages = []
+        for attribute, value in requested.items():
+            if attribute not in read:
+                continue
+            actual = [str(v).lower() for v in read[attribute]]
+            if isinstance(value, list):
+                wanted = [str(v).lower() for v in value]
+                if len(wanted) != len(actual):
+                    continue
+            else:
+                wanted = [str(value).lower()] * len(actual)
+            if wanted != actual:
+                messages.append(
+                    "%s: requested %s, IxNetwork has %s"
+                    % (attribute, value, list(read[attribute]))
+                )
+        return messages
+
     @staticmethod
     def l23_protocol_imports(lag_xpath, mka=False):
         """Name the protocols the LAG carries. Must be pushed before the
@@ -716,6 +758,19 @@ class LagMacsec(object):
     # ------------------------------------------------------------------
     # node level attributes that are children of the mka node
     _MKA_CHILDREN = ("cakCache", "txChannels")
+
+    # Attributes IxNetwork holds as plain (non multivalue) properties.
+    # ImportConfig silently ignores a plain value for any other attribute,
+    # so everything not listed here is written as a multivalue.
+    _MKA_PLAIN = (
+        "mkaLifeTime",
+        "keyType",
+        "cakCount",
+        "rekeyMode",
+        "rekeyBehaviour",
+        "periodicRekeyInterval",
+    )
+    _MKA_CHILD_PLAIN = {"cakCache": ("overlappingKeys",), "txChannels": ()}
 
     @staticmethod
     def _mka_port_values(port):
@@ -788,12 +843,12 @@ class LagMacsec(object):
         plain = {"xpath": node_xpath}
         imports = []
         for attribute, value in node.items():
-            if isinstance(value, list):
+            if attribute in LagMacsec._MKA_PLAIN:
+                plain[attribute] = value
+            else:
                 imports.append(
                     LagMacsec.multivalue(node_xpath, attribute, value)
                 )
-            else:
-                plain[attribute] = value
         imports.insert(0, plain)
         return imports, children
 
@@ -804,13 +859,14 @@ class LagMacsec(object):
         for name, attributes in children.items():
             child_xpath = "%s/%s[1]" % (node_xpath, name)
             plain = {"xpath": child_xpath}
+            plain_names = LagMacsec._MKA_CHILD_PLAIN[name]
             for attribute, value in attributes.items():
-                if isinstance(value, list):
+                if attribute in plain_names:
+                    plain[attribute] = value
+                else:
                     imports.append(
                         LagMacsec.multivalue(child_xpath, attribute, value)
                     )
-                else:
-                    plain[attribute] = value
             if len(plain) > 1:
                 imports.insert(0, plain)
         return imports
