@@ -389,6 +389,7 @@ class TrafficItem(CustomField):
             "ctl_fin",
             "window",
         ],
+        "auto_when_unset": ["data_offset"],
     }
 
     _UDP = {
@@ -2133,6 +2134,7 @@ class TrafficItem(CustomField):
             self,
             "_%s" % (self._getUhdHeader(snappi_header.parent.choice).upper()),
         )
+        auto_when_unset = field_map.get("auto_when_unset", [])
         for field in snappi_header._TYPES:
             format_type = None
             try:
@@ -2158,6 +2160,11 @@ class TrafficItem(CustomField):
                 if field in auto_to_def and is_raw_traffic is True
                 else False
             )
+            if field in auto_when_unset and snappi_header.get(field) is None:
+                fields[ind]["valueType"] = "auto"
+                fields[ind]["auto"] = True
+                fields[ind]["activeFieldChoice"] = False
+                continue
             field = snappi_header.get(field, True)
             self._config_field_pattern(
                 snappi_field=field,
