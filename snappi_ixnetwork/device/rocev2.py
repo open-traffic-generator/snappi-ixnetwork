@@ -1,4 +1,5 @@
 from snappi_ixnetwork.device.base import Base
+from snappi_ixnetwork.exceptions import SnappiIxnException
 from snappi_ixnetwork.logger import get_ixnet_logger
 from collections import Counter
 
@@ -469,6 +470,47 @@ class RoCEv2(Base):
                                     self._populateDcqcnSettings(
                                         dcqcn_param, protocol
                                     )
+        self._configureRxReordering(rocev2_traffic, options)
+
+    @staticmethod
+    def validate_config(config):
+        """Checks that need no IxNetwork connection. Called before any REST
+        call is made."""
+        RoCEv2.rx_reordering(config.get("options"))
+
+    @staticmethod
+    def rx_reordering(options):
+        """Returns the global rx reordering value, or None when no rocev2
+        per port settings are present."""
+        if options is None or options.get("per_port_options") is None:
+            return None
+        reordering = {}
+        for perportoption in options.get("per_port_options"):
+            for protocol in perportoption.get("protocols") or []:
+                if protocol.parent.choice != "rocev2":
+                    continue
+                value = protocol.get("enable_rx_reordering")
+                if value is not None:
+                    reordering[perportoption.port_name] = bool(value)
+        if len(set(reordering.values())) > 1:
+            raise SnappiIxnException(
+                400,
+                "enable_rx_reordering is configured with different values "
+                "across ports %s. IxNetwork supports rx reordering only as a "
+                "global setting and not per port; please correct the "
+                "configuration so that enable_rx_reordering has the same "
+                "value on all ports." % reordering,
+            )
+        return next(iter(reordering.values()), None)
+
+    def _configureRxReordering(self, rocev2_traffic, options):
+        """Set the global roceV2Traffic/roceV2TestConfig supportReordering"""
+        support_reordering = RoCEv2.rx_reordering(options)
+        if support_reordering is None:
+            return
+        rocev2_traffic.RoceV2TestConfig.find().SupportReordering = (
+            support_reordering
+        )
 
     def _populateDcqcnSettings(self, dcqcn_param, protocol):
         dcqcn_param.Enabled = protocol.dcqcn_settings.get("enable_dcqcn")

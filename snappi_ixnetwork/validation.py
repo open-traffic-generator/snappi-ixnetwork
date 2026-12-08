@@ -1,4 +1,5 @@
 from snappi_ixnetwork.device.macsec import Macsec
+from snappi_ixnetwork.device.rocev2 import RoCEv2
 
 
 class Validation(object):
@@ -20,6 +21,7 @@ class Validation(object):
         if len(self._unique_name_errors) > 0:
             raise NameError(", ".join(self._unique_name_errors))
         Macsec.validate_config(self._api.snappi_config)
+        RoCEv2.validate_config(self._api.snappi_config)
         self.validate_pfc_pause_generation(self._api.snappi_config)
 
     @staticmethod
