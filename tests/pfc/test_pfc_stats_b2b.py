@@ -4,8 +4,12 @@ def test_pfc_stats_b2b(api, settings, utils):
     port metrics (port_metric.pfc.priority_groups[].frames_rx).
 
     Setup (back-to-back),
-    - both ports use IEEE 802.1Qbb (PFC) flow control with priorities 3 and 4
-      mapped lossless
+    - both ports run IEEE 802.1Qbb (data center mode) so the pause-transmitting
+      port (rx) does not raise a "not in data center mode" warning. Only the tx
+      port (which receives the pause frames) enables priorities 3 and 4
+      (enabled_pfc_priorities); with the default pfc_class_N = N mapping they
+      belong to groups 3 and 4. rx enables no priorities, so only tx reports
+      PFC groups.
     Traffic,
     - 2 raw IPv4 data flows tx -> rx (priority queue 3 and 0), each sending a
       fixed number of frames
@@ -15,12 +19,9 @@ def test_pfc_stats_b2b(api, settings, utils):
     Validate,
     - the data flows are delivered (frames_tx == frames_rx == packets) and the
       pause flow is transmitted (frames_tx == pause_packets)
-    - PFC receive counters on the tx port (which receives the pause frames):
-        * all 8 priority groups (0..7) are reported
-        * the paused groups (3 and 4) show frames_rx == pause_packets
-        * every other group shows frames_rx == 0
-    - PFC receive counters on the rx port report all 8 groups with frames_rx
-      == 0 (it receives no pause frames)
+    - the tx port reports PFC groups 3 and 4, each with
+      frames_rx == pause_packets
+    - the rx port reports no PFC groups (it enables no priorities)
     """
 
     size = 128
@@ -41,14 +42,18 @@ def test_pfc_stats_b2b(api, settings, utils):
             speed=settings.speed,
             media=settings.media,
         )[-1]
+        # Both ports run IEEE 802.1Qbb (data center mode) so the port that
+        # transmits the PFC pause flow (rx) does not raise a "not in data
+        # center mode" warning. PFC receive counters are validated on tx (the
+        # port that receives the pause frames): tx enables the lossless
+        # priorities, which with the default pfc_class_N = N mapping land in
+        # groups 3 and 4, so tx reports those two groups. rx enables no
+        # priorities, so it reports no PFC groups (it only sends pause frames).
         l1.flow_control.choice = l1.flow_control.IEEE_802_1QBB
         qbb = l1.flow_control.ieee_802_1qbb
-        for i in range(8):
-            setattr(
-                qbb,
-                "pfc_class_%d" % i,
-                i if i in lossless_priorities else None,
-            )
+        qbb.enabled_pfc_priorities = (
+            lossless_priorities if port is tx else []
+        )
     config.options.port_options.location_preemption = True
 
     for priority in (3, 0):
@@ -106,12 +111,16 @@ def test_pfc_stats_b2b(api, settings, utils):
 
 
 def pfc_rx_by_group(port_results, port_name):
-    """Return {priority_group: frames_rx} for the named port's PFC counters."""
+    """Return {priority_group: frames_rx} for the named port's PFC counters,
+    or {} when the port reports no PFC."""
     for port in port_results:
         if port.name == port_name:
+            pfc = port.get("pfc")
+            if pfc is None:
+                return {}
             return {
                 group.priority_group: group.frames_rx
-                for group in port.pfc.priority_groups
+                for group in pfc.priority_groups
             }
     return {}
 
@@ -134,23 +143,21 @@ def stats_ok(api, utils, packets, pause_packets, data_flow_count, paused):
             if f.frames_tx != pause_packets:
                 return False
 
-    # PFC receive counters per priority group. All 8
-    # priority groups are reported; the tx port (which receives the pause
-    # frames) shows pause_packets on the paused groups and 0 elsewhere, the
-    # rx port shows 0 on every group.
+    # Only tx enables PFC priorities, so only tx reports priority groups. With
+    # the default pfc_class_N = N mapping the in-effect groups equal the
+    # enabled (paused) priorities, and tx (which receives the pause frames)
+    # shows pause_packets on each. rx enables no priorities and reports none.
+    expected_groups = sorted(paused)
     tx_pfc = pfc_rx_by_group(port_results, "tx")
     rx_pfc = pfc_rx_by_group(port_results, "rx")
 
-    if sorted(tx_pfc) != list(range(8)):
+    if sorted(tx_pfc) != expected_groups:
         return False
-    if sorted(rx_pfc) != list(range(8)):
+    if rx_pfc != {}:
         return False
 
-    for group in range(8):
-        expected_tx = pause_packets if group in paused else 0
-        if tx_pfc[group] != expected_tx:
-            return False
-        if rx_pfc[group] != 0:
+    for group in expected_groups:
+        if tx_pfc[group] != pause_packets:
             return False
 
     return True

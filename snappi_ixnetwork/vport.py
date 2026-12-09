@@ -854,10 +854,15 @@ class Vport(object):
         return len(self._column_names) == 0 or "pfc" in self._column_names
 
     def _pfc_groups_for_port(self, port_name):
-        """Return the sorted PFC priority groups in effect on the named port,
-        i.e. the distinct groups that priorities are assigned to through
-        layer1[].flow_control.ieee_802_1qbb.pfc_class_N. Empty when the port
-        is not configured for IEEE 802.1Qbb PFC."""
+        """Return the sorted PFC priority groups in effect on the named port.
+
+        A priority group is in effect when at least one *enabled* priority is
+        assigned to it. Priorities are enabled through
+        layer1[].flow_control.ieee_802_1qbb.enabled_pfc_priorities (default:
+        all eight) and assigned to a group through pfc_class_N (default: group
+        N). A disabled priority is not part of any group regardless of its
+        pfc_class_N. Empty when the port is not configured for IEEE 802.1Qbb
+        PFC."""
         layer1_config = self._api.snappi_config.get("layer1")
         if layer1_config is None:
             return []
@@ -868,10 +873,11 @@ class Vport(object):
             if flow_control is None or flow_control.choice != "ieee_802_1qbb":
                 return []
             pfc = flow_control.get("ieee_802_1qbb", with_default=True)
+            enabled = pfc.get("enabled_pfc_priorities", with_default=True)
             groups = []
-            for priority in range(8):
+            for priority in enabled or []:
                 group = getattr(pfc, "pfc_class_%d" % priority)
-                if group is not None and group not in groups:
+                if group not in groups:
                     groups.append(group)
             return sorted(groups)
         return []
