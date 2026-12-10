@@ -31,8 +31,15 @@ L23_MACSEC_MKA = "macsec mka"
 # the OTG hardware implementation limits a LAG to this many PSKs
 MAX_PSKS = 10
 
-# member speed the hardware implementation supports
-SUPPORTED_SPEED = "speed_100_gbps"
+# member speeds accepted for hardware MACsec in a LAG. The reference OTG
+# implementation only allows 100G, the others are not yet verified on a
+# chassis (docs/HW_MACSEC_LAG_PLAN.md, L12).
+SUPPORTED_SPEEDS = (
+    "speed_50_gbps",
+    "speed_100_gbps",
+    "speed_200_gbps",
+    "speed_400_gbps",
+)
 
 _CIPHER_ENUM = Macsec._CIPHER["cipher_suite"]["enum_map"]
 _OFFSET_ENUM = Macsec._CIPHER["confidentiality_offset"]["enum_map"]
@@ -100,10 +107,11 @@ class LagMacsec(object):
     def _validate_port(lag, port, speeds):
         where = _where(lag, port)
         speed = speeds.get(port.get("port_name"))
-        if speed is not None and speed != SUPPORTED_SPEED:
+        if speed is not None and speed not in SUPPORTED_SPEEDS:
             _bad(
                 "Hardware macsec in LAG (%s) is supported only with %s, "
-                "the port speed is %s" % (where, SUPPORTED_SPEED, speed)
+                "the port speed is %s"
+                % (where, ", ".join(SUPPORTED_SPEEDS), speed)
             )
         macsec = port.get("macsec")
         secy = macsec.get("secure_entity")

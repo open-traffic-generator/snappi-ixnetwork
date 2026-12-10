@@ -162,13 +162,26 @@ def test_validate_frames_check_accepted():
     LagMacsec.validate(config)
 
 
-def test_member_speed_not_100g_rejected():
+def test_member_speed_unsupported_rejected():
     config, lag = _lag()
     layer1 = config.layer1.add()
     layer1.name = "l1"
     layer1.port_names = [lag.ports[0].port_name]
-    layer1.speed = "speed_400_gbps"
-    _rejects(config, "supported only with speed_100_gbps")
+    layer1.speed = "speed_10_gbps"
+    _rejects(config, "supported only with speed_50_gbps")
+
+
+@pytest.mark.parametrize(
+    "speed",
+    ["speed_50_gbps", "speed_100_gbps", "speed_200_gbps", "speed_400_gbps"],
+)
+def test_member_speed_supported_accepted(speed):
+    config, lag = _lag()
+    layer1 = config.layer1.add()
+    layer1.name = "l1"
+    layer1.port_names = [lag.ports[0].port_name]
+    layer1.speed = speed
+    LagMacsec.validate(config)
 
 
 def test_sak_length_must_match_cipher():
