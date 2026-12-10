@@ -863,7 +863,12 @@ class Vport(object):
         N). A disabled priority is not part of any group regardless of its
         pfc_class_N. Empty when the port is not configured for IEEE 802.1Qbb
         PFC."""
-        layer1_config = self._api.snappi_config.get("layer1")
+        # No config applied yet (e.g. get_metrics before set_config, or a unit
+        # test with a bare api) means there is no PFC configuration to read.
+        snappi_config = getattr(self._api, "snappi_config", None)
+        if snappi_config is None:
+            return []
+        layer1_config = snappi_config.get("layer1")
         if layer1_config is None:
             return []
         for layer1 in layer1_config:
