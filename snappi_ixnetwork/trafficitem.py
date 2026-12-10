@@ -2773,17 +2773,8 @@ class TrafficItem(CustomField):
                 self.logger.debug(str(row))
                 if name in flow_rows:
                     flow_row = flow_rows[name]
-                    try:
-                        is_transmitting = (
-                            float(row["Tx Frame Rate"]) > 0
-                            or int(row["Tx Frames"]) == 0
-                        )
-                    except (TypeError, ValueError):
-                        is_transmitting = False
-                    if is_transmitting:
-                        flow_row["transmit"] = "started"
-                    else:
-                        flow_row["transmit"] = "stopped"
+                    # transmit was set from the traffic item's own state
+                    # when the row was seeded; the statistics view lags it.
                     for (
                         external_name,
                         internal_name,

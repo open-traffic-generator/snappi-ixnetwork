@@ -64,10 +64,10 @@ class MockAssistant:
         return MockStatViewAssistant(self._stat_rows)
 
 
-def _make_traffic_item(name="f1"):
+def _make_traffic_item(name="f1", state="started"):
     return {
         "name": name,
-        "state": "started",
+        "state": state,
         "tracking": [{"trackBy": ["trackingenabled0"]}],
         "highLevelStream": [
             {
@@ -80,9 +80,9 @@ def _make_traffic_item(name="f1"):
 
 def test_results_handles_non_numeric_stat_values():
     """IxNetwork can report "N/A" for rate/frame columns (e.g. before
-    traffic has produced any stats). `results()` must not raise and
-    should fall back to a "stopped" transmit state instead of crashing
-    with `ValueError: could not convert string to float: 'N/A'`.
+    traffic has produced any stats). `results()` must not raise with
+    `ValueError: could not convert string to float: 'N/A'`, and the
+    transmit state still comes from the traffic item, which is started.
     """
     traffic_items = {"f1": _make_traffic_item("f1")}
     stat_rows = [
@@ -116,8 +116,47 @@ def test_results_handles_non_numeric_stat_values():
     results = traffic_item.results({"flow_names": [], "metric_names": []})
 
     assert len(results) == 1
-    assert results[0]["transmit"] == "stopped"
+    assert results[0]["transmit"] == "started"
     assert results[0]["frames_tx_rate"] == 0
+
+
+def _stat_row(name, tx_frames, tx_rate):
+    return StatRow(
+        {
+            "Traffic Item": name,
+            "Tx Frames": tx_frames,
+            "Rx Frames": "0",
+            "Tx Frame Rate": tx_rate,
+            "Rx Frame Rate": "0.000",
+        }
+    )
+
+
+def _transmit(state, tx_frames, tx_rate):
+    api = MockApi(
+        {"f1": _make_traffic_item("f1", state)},
+        [_stat_row("f1", tx_frames, tx_rate)],
+    )
+    results = TrafficItem(api).results(
+        {"flow_names": [], "metric_names": []}
+    )
+    assert len(results) == 1
+    return results[0]["transmit"]
+
+
+def test_results_transmit_follows_the_traffic_item_state():
+    """Without flow tracking, `transmit` is the traffic item's own state,
+    whatever the Traffic Item Statistics view shows at that moment.
+    """
+    # never started: Tx Frames is 0, which used to read as "started"
+    assert _transmit("stopped", "0", "0.000") == "stopped"
+    # just stopped: the rate column has not fallen to 0 yet
+    assert _transmit("stopped", "537", "100.000") == "stopped"
+    # sending, but the view shows no rate for this read
+    assert _transmit("started", "500", "0.000") == "started"
+    # a fixed-count flow has sent everything and its counters are not final
+    assert _transmit("stoppedWaitingForStats", "0", "0.000") == "started"
+    assert _transmit("unapplied", "0", "0.000") == "stopped"
 
 
 # ---------------------------------------------------------------------------
