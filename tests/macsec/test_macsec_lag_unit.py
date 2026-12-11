@@ -270,7 +270,7 @@ def _mv(imports, attribute):
     raise AssertionError("%s not in imports" % attribute)
 
 
-def test_node_values_are_per_member_lists():
+def test_node_values_are_lists_only_when_members_differ():
     config, lag = _lag()
     imports = LagMacsec.node_imports("/lag[1]", lag.ports)
     assert imports[0] == {
@@ -278,7 +278,7 @@ def test_node_values_are_per_member_lists():
         "txSakPoolSize": 2,
         "rxSakPoolSize": 2,
     }
-    assert _mv(imports, "cipherSuite") == ["aes128", "aes128"]
+    assert _mv(imports, "cipherSuite") == "aes128"
     assert _mv(imports, "systemId") == [
         "00:00:00:00:00:01",
         "00:00:00:00:00:02",
@@ -288,8 +288,8 @@ def test_node_values_are_per_member_lists():
         "00:00:00:00:00:21",
         "00:00:00:00:00:22",
     ]
-    assert _mv(imports, "includeSci") == [True, True]
-    assert _mv(imports, "excludedProtocols") == ["", ""]
+    assert _mv(imports, "includeSci") is True
+    assert _mv(imports, "excludedProtocols") == ""
 
 
 def test_lacp_exclusion_maps_to_excluded_protocols():
@@ -298,7 +298,7 @@ def test_lacp_exclusion_maps_to_excluded_protocols():
         port.macsec.exclude_protocols.choice = "per_protocol"
         port.macsec.exclude_protocols.per_protocol.lacp = True
     imports = LagMacsec.node_imports("/lag[1]", lag.ports)
-    assert _mv(imports, "excludedProtocols") == ["lacp", "lacp"]
+    assert _mv(imports, "excludedProtocols") == "lacp"
 
 
 def test_sak_pool_is_member_port_major():

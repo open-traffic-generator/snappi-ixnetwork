@@ -656,7 +656,15 @@ class LagMacsec(object):
         per_port = [LagMacsec.secy_values(p) for p in ports]
         values = {}
         for key in per_port[0]:
-            values[key] = [v[key] for v in per_port if key in v]
+            member_values = [v[key] for v in per_port if key in v]
+            # Writing endStation and includeSci as lists (even identical
+            # ones) makes IxNetwork drop the SCI and fail traffic apply, so
+            # a value that is the same on all members stays a single value.
+            values[key] = (
+                member_values[0]
+                if len({str(x) for x in member_values}) == 1
+                else member_values
+            )
         first = ports[0].macsec.secure_entity.key_generation_protocol
         if first.choice == "mka":
             return values
