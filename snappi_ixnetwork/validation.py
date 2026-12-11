@@ -1,3 +1,4 @@
+from snappi_ixnetwork.device.lag_macsec import LagMacsec
 from snappi_ixnetwork.device.macsec import Macsec
 
 
@@ -20,6 +21,14 @@ class Validation(object):
         if len(self._unique_name_errors) > 0:
             raise NameError(", ".join(self._unique_name_errors))
         Macsec.validate_config(self._api.snappi_config)
+        LagMacsec.validate(self._api.snappi_config)
+        for lag_name in LagMacsec.validate_flows(self._api.snappi_config):
+            self._api.warning(
+                "Flows over lag %s set the MacsecHw member port metadata "
+                "by member position (id and SC index counted from %d). "
+                "This is not confirmed on hardware, verify traffic on "
+                "every member port" % (lag_name, LagMacsec.MEMBER_ID_BASE)
+            )
 
     def __check_config_objects(self, config_item, item_ids):
         if config_item is None:

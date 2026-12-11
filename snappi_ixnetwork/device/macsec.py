@@ -96,14 +96,8 @@ class Macsec(Base):
     def validate_config(config):
         """Checks that need no IxNetwork connection. Called before any REST
         call is made."""
-        for lag in config.lags:
-            for lag_port in lag.get("ports") or []:
-                if lag_port.get("macsec") is not None:
-                    raise SnappiIxnException(
-                        400,
-                        "MACsec on LAG ports (lag %s, port %s) is not "
-                        "supported" % (lag.get("name"), lag_port.port_name),
-                    )
+        # LAG member port MACsec is validated by LagMacsec.validate
+        # (validation.py), it cannot be imported here (circular import).
         MacsecHw.port_settings(config)
         Mka.port_settings(config)
         port_protocols = {}
@@ -294,7 +288,8 @@ class Macsec(Base):
                 "the software MACsec engine" % name,
             )
 
-    def _validate_static_key(self, name, static_key):
+    @staticmethod
+    def _validate_static_key(name, static_key):
         cipher_suite = static_key.cipher_suite
         for direction in ("tx", "rx"):
             side = static_key.get(direction)
@@ -653,7 +648,7 @@ class Macsec(Base):
                 if ipv4_gateway_mac is None:
                     raise Exception(
                         "IPv4 gateway mac not configured for IPv4 address %s on ethernet %s"
-                        % (ethernet_name, ipv4_address)
+                        % (ipv4_address, ethernet_name)
                     )
                 elif (
                     not ipv4_gateway_mac.choice == "value"
@@ -661,7 +656,7 @@ class Macsec(Base):
                 ):
                     raise Exception(
                         "IPv4 gateway static mac not configured for IPv4 address %s on ethernet %s"
-                        % (ethernet_name, ipv4_address)
+                        % (ipv4_address, ethernet_name)
                     )
                 ipv4_gateway_static_mac = ipv4_addresses[0].gateway_mac.value
                 ixn_staticmacsec["sourceIp"] = self.multivalue(ipv4_address)
