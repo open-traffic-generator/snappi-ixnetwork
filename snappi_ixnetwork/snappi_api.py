@@ -18,6 +18,7 @@ from snappi_ixnetwork.protocolmetrics import ProtocolMetrics
 from snappi_ixnetwork.resourcegroup import ResourceGroup
 from snappi_ixnetwork.timer import Timer
 from snappi_ixnetwork.trafficitem import TrafficItem
+from snappi_ixnetwork.ultraethernet import UltraEthernet
 from snappi_ixnetwork.validation import Validation
 from snappi_ixnetwork.vport import Vport
 from snappi_ixnetwork.ixnetworkconfig import IxNetworkConfig
@@ -104,6 +105,7 @@ class Api(snappi.Api):
         self.validation = Validation(self)
         self.vport = Vport(self)
         self.lag = Lag(self)
+        self.ultra_ethernet = UltraEthernet(self)
         self.ngpf = Ngpf(self)
         self.traffic_item = TrafficItem(self)
         self.capture = Capture(self)
@@ -380,6 +382,8 @@ class Api(snappi.Api):
             self._ixnetwork.NewConfig()
         else:
             self.vport.config()
+            # before traffic: IxNetwork matches streams to CBFC VCs on apply
+            self.ultra_ethernet.config()
             self.lag.config()
             with Timer(self, "Devices configuration"):
                 self.ngpf.config()
@@ -484,10 +488,12 @@ class Api(snappi.Api):
                     self.ngpf.set_device_state(request_payload)
             elif control_option == "traffic":
                 self.traffic_item.transmit(request_payload)
+            elif control_option == "ultra_ethernet":
+                self.ultra_ethernet.set_state(control_obj)
             elif control_option is not None:
                 msg = "{} is not a supported choice for metrics; \
                 the supported choices are \
-                ['port', 'protocol', traffic]".format(
+                ['port', 'protocol', 'traffic', 'ultra_ethernet']".format(
                     control_option
                 )
                 raise SnappiIxnException(400, msg)
@@ -636,6 +642,11 @@ class Api(snappi.Api):
                 )  # noqa
                 metric_res = self.metrics_response()
                 metric_res.rocev2_flow_per_qp_metrics.deserialize(response)
+                return metric_res
+            if request.get("choice") == "ultra_ethernet":
+                response = self.ultra_ethernet.results(request.ultra_ethernet)
+                metric_res = self.metrics_response()
+                metric_res.ultra_ethernet_metrics.deserialize(response)
                 return metric_res
             if (
                 request.get("choice")
