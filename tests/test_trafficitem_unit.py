@@ -120,6 +120,66 @@ def test_results_handles_non_numeric_stat_values():
     assert results[0]["frames_tx_rate"] == 0
 
 
+class _NoStatisticsViews:
+    """IxNetwork before traffic has been applied: no statistics view exists,
+    and reaching into one raises as ixnetwork_restpy does."""
+
+    class _Statistics:
+        class View:
+            @staticmethod
+            def find(Caption=None):
+                raise LookupError(
+                    "Failed to get the View.href property as the View "
+                    "object has no encapsulated resources."
+                )
+
+    Statistics = _Statistics()
+
+
+def test_results_before_traffic_is_applied_are_zero_rows():
+    """After set_config and before the first traffic start the traffic items
+    are "unapplied" and IxNetwork has no statistics view. `results()` returns
+    a zero row per flow instead of raising from the view lookup.
+    """
+    traffic_items = {
+        name: dict(_make_traffic_item(name), state="unapplied")
+        for name in ("f1", "f2")
+    }
+    api = MockApi(traffic_items, stat_rows=[])
+    api._ixnetwork = _NoStatisticsViews()
+
+    results = TrafficItem(api).results(
+        {"flow_names": [], "metric_names": []}
+    )
+
+    assert [row["name"] for row in results] == ["f1", "f2"]
+    for row in results:
+        assert row["transmit"] == "stopped"
+        assert (row["frames_tx"], row["frames_rx"]) == (0, 0)
+
+
+def test_results_still_read_the_view_once_traffic_is_applied():
+    """An applied traffic item is read from the statistics view as before."""
+    traffic_items = {"f1": dict(_make_traffic_item("f1"), state="stopped")}
+    stat_rows = [
+        StatRow(
+            {
+                "Traffic Item": "f1",
+                "Tx Frames": "300",
+                "Rx Frames": "300",
+                "Tx Frame Rate": "0.000",
+                "Rx Frame Rate": "0.000",
+            }
+        )
+    ]
+
+    results = TrafficItem(MockApi(traffic_items, stat_rows)).results(
+        {"flow_names": [], "metric_names": []}
+    )
+
+    assert (results[0]["frames_tx"], results[0]["frames_rx"]) == (300, 300)
+
+
 # ---------------------------------------------------------------------------
 # transmit(start): only port/traffic stats must be cleared, never protocol
 # stats (ClearStats hangs "Clear Stats <proto>" and blocks ApplyOnTheFly).
