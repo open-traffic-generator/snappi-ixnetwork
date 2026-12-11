@@ -5,6 +5,7 @@ from snappi_ixnetwork.timer import Timer
 from snappi_ixnetwork.logger import get_ixnet_logger
 from snappi_ixnetwork.exceptions import SnappiIxnException
 from snappi_ixnetwork.customfield import CustomField
+from snappi_ixnetwork.igmp import Igmp
 from snappi_ixnetwork.device.macsec import Macsec
 from snappi_ixnetwork.device.rocev2 import RoCEv2
 
@@ -110,6 +111,9 @@ class TrafficItem(CustomField):
         "payloadProtocolType": "payloadProtocolType",
         "icmpv2": "icmp",
         "icmpv6": "icmpv6",
+        "igmpv2": "igmpv2",
+        "igmpv3MembershipQuery": "igmpv3_membership_query",
+        "igmpv3MembershipReport": "igmpv3_membership_report",
         "mpls": "mpls",
         "ipv6RoutingType4": "ipv6_extension_header",
         "ipv6GSRHType4": "ipv6_extension_header",
@@ -135,6 +139,9 @@ class TrafficItem(CustomField):
         "payloadProtocolType": "payloadProtocolType",
         "icmp": "icmpv2",
         "icmpv6": "icmpv6",
+        "igmpv2": "igmpv2",
+        "igmpv3_membership_query": "igmpv3MembershipQuery",
+        "igmpv3_membership_report": "igmpv3MembershipReport",
         "mpls": "mpls",
         "ipv6_extension_header": "ipv6RoutingType4",
     }
@@ -453,6 +460,66 @@ class TrafficItem(CustomField):
         "sequence_number": "icmpv6.icmpv6Message.icmpv6MessegeType.echoRequestMessage.sequenceNumber-21",
         "checksum": "icmpv6.icmpv6Message.icmpv6MessegeType.echoRequestMessage.checksum-19",
         "order": ["type", "code", "identifier", "sequence_number", "checksum"],
+    }
+
+    # IGMP (RFC 2236 / RFC 9776). `order` follows the IxNetwork template field order, which is how the
+    # field alias suffix is derived. Entries that only exist per record / source (and the IGMPv3 report
+    # `flags`, a second `reserved` field) are written by snappi_ixnetwork.igmp after the config import.
+    _IGMPV2 = {
+        "type": "igmpv2.header.type",
+        "max_response_time": "igmpv2.header.maximumResponseTimeunits110Second",
+        "checksum": "igmpv2.header.checksum",
+        "group_address": "igmpv2.header.groupAddress",
+        "order": ["type", "max_response_time", "checksum", "group_address"],
+        "convert_int_to_hex": ["checksum"],
+    }
+
+    _IGMPV3_MEMBERSHIP_QUERY = {
+        "type": "igmpv3MembershipQuery.header.type",
+        "max_resp_code": "igmpv3MembershipQuery.header.maximumResponseCodeunits110Second",
+        "checksum": "igmpv3MembershipQuery.header.checksum",
+        "group_address": "igmpv3MembershipQuery.header.groupAddress",
+        "flags": "igmpv3MembershipQuery.header.reserved",
+        "s_flag": "igmpv3MembershipQuery.header.suppressRoutersideProcessingSflag",
+        "qrv": "igmpv3MembershipQuery.header.qrv",
+        "qqic": "igmpv3MembershipQuery.header.qqic",
+        "number_of_sources": "igmpv3MembershipQuery.header.numberOfSources",
+        "order": [
+            "type",
+            "max_resp_code",
+            "checksum",
+            "group_address",
+            "flags",
+            "s_flag",
+            "qrv",
+            "qqic",
+            "number_of_sources",
+        ],
+        "convert_int_to_hex": [
+            "type",
+            "max_resp_code",
+            "checksum",
+            "flags",
+            "s_flag",
+            "qqic",
+        ],
+    }
+
+    _IGMPV3_MEMBERSHIP_REPORT = {
+        "type": "igmpv3MembershipReport.header.type",
+        "reserved": "igmpv3MembershipReport.header.reserved",
+        "checksum": "igmpv3MembershipReport.header.checksum",
+        # second `reserved` field of the template, written by snappi_ixnetwork.igmp
+        "flags": "igmpv3MembershipReport.header.reserved-4",
+        "number_of_group_records": "igmpv3MembershipReport.header.numberOfGroupRecords",
+        "order": [
+            "type",
+            "reserved",
+            "checksum",
+            "flags",
+            "number_of_group_records",
+        ],
+        "convert_int_to_hex": ["type", "reserved", "checksum"],
     }
 
     def __init__(self, ixnetworkapi):
@@ -1458,7 +1525,7 @@ class TrafficItem(CustomField):
                 parent = pkt.parent.__deepcopy__(None)
                 head = parent.get(parent.choice)
                 head._parent = parent
-                flow_packet.append(head)
+                flow_packet.append(Igmp.expand(head))
             self._flows_packet.append(flow_packet)
         return
 
@@ -1568,7 +1635,7 @@ class TrafficItem(CustomField):
             self._importconfig(tr_json)
             self._apply_device_srh_stacks()
             self._fix_srh_encapsulated_fields()
-
+            Igmp.post_process(self)
             self._configure_options()
             self._configure_latency()
             self._configure_frame_ordering()
