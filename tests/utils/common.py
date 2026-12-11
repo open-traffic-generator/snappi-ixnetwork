@@ -366,6 +366,33 @@ def print_stats(port_stats=None,
         print("")
         print("")
 
+        has_pfc = any(
+            getattr(stat, "pfc", None) is not None
+            and len(stat.pfc.priority_groups) > 0
+            for stat in port_stats
+        )
+        if has_pfc:
+            row_format = "{:>15}" * 3
+            border = "-" * (15 * 3 + 5)
+            print("PFC Metrics")
+            print(border)
+            print(row_format.format("Port", "Priority Group", "Rx Frames"))
+            for stat in port_stats:
+                pfc = getattr(stat, "pfc", None)
+                if pfc is None:
+                    continue
+                for group in pfc.priority_groups:
+                    print(
+                        row_format.format(
+                            stat.name,
+                            group.priority_group,
+                            group.frames_rx,
+                        )
+                    )
+            print(border)
+            print("")
+            print("")
+
     if flow_stats is not None:
         row_format = "{:>20}" * 9
         border = "-" * (20 * 9 + 5)
