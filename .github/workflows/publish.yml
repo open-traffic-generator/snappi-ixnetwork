@@ -5,62 +5,62 @@ on:
   pull_request:
 
 jobs:
-  # test_novus_10g:
-  #   runs-on: [snappi-ixn-ci-novus10g]
-  #   timeout-minutes: 600
-  #   steps:
-  #     - name: Set Timestamp
-  #       id: timestamp
-  #       run: echo "TIMESTAMP=$(TZ='Asia/Kolkata' date +"%D %T")" >> $GITHUB_ENV
-  #     - name: Checkout source
-  #       uses: actions/checkout@v4
-  #       with:
-  #         ref: ${{ env.BASE_BRANCH }}
-  #         submodules: recursive
-  #     - name: Set python path
-  #       id: path
-  #       run: echo "pythonv=/home/github-runner/pyenv/.env/bin/python" >> $GITHUB_OUTPUT
-  #     - name: Install dependencies
-  #       run: |
-  #         rm -rf .env
-  #         ${{steps.path.outputs.pythonv}} do.py setup
-  #         ${{steps.path.outputs.pythonv}} do.py init
-  #     - name: Build distribution
-  #       run: |
-  #         ${{steps.path.outputs.pythonv}} do.py dist
-  #     - name: Install package on clean env
-  #       run: |
-  #         rm -rf .env
-  #         ${{steps.path.outputs.pythonv}} do.py setup
-  #         ${{steps.path.outputs.pythonv}} do.py install
-  #         ${{steps.path.outputs.pythonv}} do.py init
-  #     - name: Install snappi from dev branch when needed
-  #       run: |
-  #         ${{steps.path.outputs.pythonv}} do.py get_snappi_dev_branch
-  #     - name: Run tests
-  #       run: |
-  #         TEST_USERNAME=${{secrets.TEST_USERNAME}} ${{steps.path.outputs.pythonv}} do.py test novus10g
-  #     # - name: Send Coverage Email
-  #     #   if: github.ref == 'refs/heads/main'
-  #     #   run: |
-  #     #     ${{steps.path.outputs.pythonv}} do.py coverage_mail
+  test_novus_10g:
+    runs-on: [snappi-ixn-ci-novus10g]
+    timeout-minutes: 600
+    steps:
+      - name: Set Timestamp
+        id: timestamp
+        run: echo "TIMESTAMP=$(TZ='Asia/Kolkata' date +"%D %T")" >> $GITHUB_ENV
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          submodules: recursive
+      - name: Set python path
+        id: path
+        run: echo "pythonv=/home/github-runner/pyenv/.env/bin/python" >> $GITHUB_OUTPUT
+      - name: Install dependencies
+        run: |
+          rm -rf .env
+          ${{steps.path.outputs.pythonv}} do.py setup
+          ${{steps.path.outputs.pythonv}} do.py init
+      - name: Build distribution
+        run: |
+          ${{steps.path.outputs.pythonv}} do.py dist
+      - name: Install package on clean env
+        run: |
+          rm -rf .env
+          ${{steps.path.outputs.pythonv}} do.py setup
+          ${{steps.path.outputs.pythonv}} do.py install
+          ${{steps.path.outputs.pythonv}} do.py init
+      - name: Install snappi from dev branch when needed
+        run: |
+          ${{steps.path.outputs.pythonv}} do.py get_snappi_dev_branch
+      # - name: Run tests
+      #   run: |
+      #     TEST_USERNAME=${{secrets.TEST_USERNAME}} ${{steps.path.outputs.pythonv}} do.py test novus10g
+      # - name: Send Coverage Email
+      #   if: github.ref == 'refs/heads/main'
+      #   run: |
+      #     ${{steps.path.outputs.pythonv}} do.py coverage_mail
           
-  #     - name: Generate Allure report
-  #       run: |
-  #         source ~/.profile
-  #         ${{steps.path.outputs.pythonv}} do.py generate_allure_report
+      - name: Generate Allure report
+        run: |
+          source ~/.profile
+          ${{steps.path.outputs.pythonv}} do.py generate_allure_report
 
-  #     - name: Ensure allure-report dir exists
-  #       if: always()
-  #       run: mkdir -p allure-report
+      - name: Ensure allure-report dir exists
+        if: always()
+        run: mkdir -p allure-report
 
-  #     - name: Deploy report to Github Pages
-  #       if: always()
-  #       uses: peaceiris/actions-gh-pages@v4
-  #       with:
-  #         personal_token: ${{ secrets.GITHUB_TOKEN }}
-  #         publish_branch: gh-pages
-  #         publish_dir: allure-report
+      - name: Deploy report to Github Pages
+        if: always()
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          personal_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: allure-report
   
 
   publish_artifacts:
