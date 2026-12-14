@@ -8,7 +8,7 @@ LagMacsec, no IxNetwork server is needed.
 import pytest
 import snappi
 
-from snappi_ixnetwork.device.lag_macsec import LagMacsec
+from snappi_ixnetwork.device.lag_macsec import LagMacsec, MACSEC_OVERHEAD
 from snappi_ixnetwork.device.macsec import Macsec
 from snappi_ixnetwork.device.macsec_hw import MacsecHw
 from snappi_ixnetwork.exceptions import SnappiIxnException
@@ -1273,3 +1273,134 @@ def test_lag_warns_when_a_value_is_not_applied():
     assert len(lag._api.warnings) == 1
     assert "lag1" in lag._api.warnings[0]
     assert "keyDerivationFunction" in lag._api.warnings[0]
+
+
+# ----------------------------------------------------------------------
+# device Ethernet MTU over LAG members with MACsec
+# ----------------------------------------------------------------------
+def _device(config, lag_name, mtu=None, name="dev1"):
+    device = config.devices.add()
+    device.name = name
+    eth = device.ethernets.add()
+    eth.name = name + "_eth"
+    eth.connection.choice = "lag_name"
+    eth.connection.lag_name = lag_name
+    if mtu is not None:
+        eth.mtu = mtu
+    return eth
+
+
+def _member_mtu(lag, *mtus):
+    for port, mtu in zip(lag.ports, mtus):
+        port.ethernet.mtu = mtu
+
+
+def test_mtu_default_unchanged():
+    # 1500 - 32 is below the device default, so nothing is raised
+    config, lag = _lag()
+    eth = _device(config, "lag1")
+    assert LagMacsec.device_mtu(config, eth) == 1500
+
+
+def test_mtu_raised_to_member_minus_overhead():
+    config, lag = _lag()
+    _member_mtu(lag, 9100, 9100)
+    eth = _device(config, "lag1")
+    assert LagMacsec.device_mtu(config, eth) == 9100 - MACSEC_OVERHEAD
+
+
+def test_mtu_device_larger_than_member_is_kept():
+    config, lag = _lag()
+    _member_mtu(lag, 2000, 2000)
+    eth = _device(config, "lag1", mtu=9000)
+    assert LagMacsec.device_mtu(config, eth) == 9000
+
+
+def test_mtu_is_max_of_device_and_member():
+    config, lag = _lag()
+    _member_mtu(lag, 9100, 9100)
+    eth = _device(config, "lag1", mtu=1500)
+    assert LagMacsec.device_mtu(config, eth) == 9068
+    eth.mtu = 9068
+    assert LagMacsec.device_mtu(config, eth) == 9068
+    eth.mtu = 9069
+    assert LagMacsec.device_mtu(config, eth) == 9069
+
+
+def test_mtu_uses_smallest_member():
+    config, lag = _lag(ports=3)
+    _member_mtu(lag, 9100, 4000, 9100)
+    eth = _device(config, "lag1")
+    assert LagMacsec.device_mtu(config, eth) == 4000 - MACSEC_OVERHEAD
+
+
+def test_mtu_ignores_members_without_macsec():
+    config, lag = _lag()
+    _member_mtu(lag, 9100, 9100)
+    plain = lag.ports.add()
+    plain.port_name = "lag1_plain"
+    plain.ethernet.name = "lag1_plain_eth"
+    plain.ethernet.mac = "00:00:00:00:00:19"
+    plain.ethernet.mtu = 1500
+    eth = _device(config, "lag1")
+    assert LagMacsec.device_mtu(config, eth) == 9100 - MACSEC_OVERHEAD
+
+
+def test_mtu_lag_without_macsec_unchanged():
+    config = snappi.Api().config()
+    lag = config.lags.add()
+    lag.name = "lag1"
+    lag.protocol.choice = "lacp"
+    port = lag.ports.add()
+    port.port_name = "p1"
+    port.ethernet.name = "e1"
+    port.ethernet.mac = "00:00:00:00:00:11"
+    port.ethernet.mtu = 9100
+    eth = _device(config, "lag1")
+    assert LagMacsec.device_mtu(config, eth) == 1500
+
+
+def test_mtu_ethernet_not_on_lag_unchanged():
+    config, lag = _lag()
+    _member_mtu(lag, 9100, 9100)
+    eth = _device(config, "lag1", mtu=1400)
+    eth.connection.choice = "port_name"
+    eth.connection.port_name = "some_port"
+    assert LagMacsec.device_mtu(config, eth) == 1400
+
+
+def test_mtu_only_the_connected_lag_counts():
+    config, lag1 = _lag(name="lag1")
+    _, lag2 = _lag(config, name="lag2")
+    _member_mtu(lag1, 9100, 9100)
+    _member_mtu(lag2, 3000, 3000)
+    eth = _device(config, "lag2")
+    assert LagMacsec.device_mtu(config, eth) == 3000 - MACSEC_OVERHEAD
+
+
+def test_mtu_ethernet_config_sets_ixn_value():
+    from snappi_ixnetwork.device.interface import Ethernet
+    from snappi_ixnetwork.device.base import MultiValue
+
+    config, lag = _lag()
+    _member_mtu(lag, 9100, 9100)
+    eth = _device(config, "lag1")
+
+    class _Api:
+        snappi_config = config
+
+    class _Ngpf:
+        api = _Api()
+        ether_v4gateway_map = {}
+
+        def set_device_info(self, *args):
+            pass
+
+        def is_ip_restricted(self, name):
+            return False
+
+    ixn_dg = {}
+    Ethernet(_Ngpf()).config(eth, ixn_dg)
+    ixn_eth = ixn_dg["ethernet"][0]
+    assert isinstance(ixn_eth["mtu"], MultiValue)
+    assert ixn_eth["mtu"].value == 9068

@@ -31,6 +31,11 @@ L23_MACSEC_MKA = "macsec mka"
 # the OTG hardware implementation limits a LAG to this many PSKs
 MAX_PSKS = 10
 
+# Bytes MACsec adds to every frame: SecTAG with the SCI (16) plus the ICV
+# (16). It is the worst case, so the device MTU never lets a frame outgrow
+# the member port MTU.
+MACSEC_OVERHEAD = 32
+
 # member speeds accepted for hardware MACsec in a LAG. The reference OTG
 # implementation only allows 100G, the others are not yet verified on a
 # chassis (docs/HW_MACSEC_LAG_PLAN.md, L12).
@@ -269,6 +274,44 @@ class LagMacsec(object):
             ("static_key rx SAK count", rx_saks),
             ("exclude_protocols lacp", excluded),
         )
+
+    @staticmethod
+    def member_mtu(lag):
+        """MTU the MACsec member ports of a LAG leave for the device
+        Ethernet above them: the smallest member Ethernet MTU minus the
+        MACsec overhead, or None when the LAG has no macsec member."""
+        mtus = [
+            port.get("ethernet").get("mtu")
+            for port in LagMacsec.macsec_ports(lag)
+            if port.get("ethernet") is not None
+            and port.get("ethernet").get("mtu") is not None
+        ]
+        if len(mtus) == 0:
+            return None
+        return min(mtus) - MACSEC_OVERHEAD
+
+    @staticmethod
+    def device_mtu(config, ethernet):
+        """MTU for a device Ethernet connected to a LAG with macsec members:
+        max(device Ethernet MTU, member Ethernet MTU - MACsec overhead).
+        Returns the device's own MTU when the Ethernet is not on such a LAG,
+        so a larger than default MTU (e.g. BGP with a big route range)
+        fits through the MACsec members."""
+        own = ethernet.get("mtu")
+        lag_names = {lag.get("name") for lag in config.lags}
+        lag_name = LagMacsec._connected_lag(
+            ethernet.get("connection"), lag_names
+        )
+        if lag_name is None:
+            return own
+        for lag in config.lags:
+            if lag.get("name") != lag_name:
+                continue
+            member = LagMacsec.member_mtu(lag)
+            if member is None:
+                return own
+            return member if own is None else max(own, member)
+        return own
 
     @staticmethod
     def _validate_uniform(lag, ports):
