@@ -389,8 +389,20 @@ class Api(snappi.Api):
         MacsecHw.apply_port_settings(self._ixnetwork, self._config)
         Mka.apply_port_settings(self._ixnetwork, self._config)
         with Timer(self, "Start interfaces"):
-            # Start all protocols is workaround for pCPU crash reported by
-            # Microsoft, need to revert once fix is available for pCPU crash
+            # Honour config.options.protocol_options.auto_start_all (default
+            # True) when the config contains protocols: True initiates protocol
+            # session negotiation here, False starts only the interfaces and
+            # leaves negotiation to a later set_control_state call (see #686).
+            # StartAllProtocols is also the pCPU-crash workaround reported by
+            # Microsoft, used for the protocol-less branch below.
+            auto_start_all = True
+            options = self._config.get("options")
+            if options is not None:
+                protocol_options = options.get("protocol_options")
+                if protocol_options is not None:
+                    auto_start_all = protocol_options.get(
+                        "auto_start_all", with_default=True
+                    )
             if self._protocols_exists():
                 for device in self._config.devices:
                     # After the config is pushed in IxNetwork, only then we can do ClearOverlays() in MKA Globals.
@@ -402,7 +414,10 @@ class Api(snappi.Api):
                         if self._macsec._is_dynamic_key(macsec):
                             # it is MKA
                             self._mka._clear_overlays_in_globals(macsec)
-                self._start_interface()
+                if auto_start_all:
+                    self._ixnetwork.StartAllProtocols()
+                else:
+                    self._start_interface()
             else:
                 if len(self._ixnetwork.Topology.find()) > 0:
                     self._ixnetwork.StartAllProtocols()
