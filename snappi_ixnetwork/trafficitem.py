@@ -2702,6 +2702,15 @@ class TrafficItem(CustomField):
                 )
             )
 
+        # IxNetwork creates the statistics views when traffic is first
+        # applied. Until then no flow has sent anything, so the seeded rows
+        # (zero counters, transmit "stopped") are the answer.
+        if all(
+            traffic_item["state"] == "unapplied"
+            for traffic_item in traffic_items.values()
+        ):
+            return list(flow_rows.values())
+
         flow_count = len(flow_names)
         ixn_page = self._api._ixnetwork.Statistics.View.find(
             Caption="Flow Statistics"
