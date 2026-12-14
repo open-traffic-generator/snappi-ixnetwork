@@ -1,4 +1,5 @@
 from snappi_ixnetwork.device.base import Base
+from snappi_ixnetwork.device.lag_macsec import LagMacsec
 from snappi_ixnetwork.logger import get_ixnet_logger
 
 
@@ -40,6 +41,11 @@ class Ethernet(Base):
         )
         self._ngpf.set_device_info(ethernet, ixn_eth)
         self.configure_multivalues(ethernet, ixn_eth, Ethernet._ETHERNET)
+        # on a LAG with MACsec members the Ethernet MTU is raised to what
+        # the members can carry once the MACsec overhead is taken off
+        mtu = LagMacsec.device_mtu(self._ngpf.api.snappi_config, ethernet)
+        if mtu is not None:
+            ixn_eth["mtu"] = self.multivalue(mtu)
         vlans = ethernet.get("vlans")
         if vlans is not None and len(vlans) > 0:
             ixn_eth["enableVlans"] = self.multivalue(True)

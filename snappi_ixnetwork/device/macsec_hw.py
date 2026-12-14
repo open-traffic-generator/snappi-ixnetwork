@@ -146,7 +146,9 @@ class MacsecHw(Base):
                     continue
                 ethernet = ethernets.get(iface.get("eth_name"))
                 connection = (
-                    ethernet.get("connection") if ethernet is not None else None
+                    ethernet.get("connection")
+                    if ethernet is not None
+                    else None
                 )
                 port_name = (
                     connection.get("port_name")
@@ -189,7 +191,7 @@ class MacsecHw(Base):
                     "Port %s has MACsec per port options but no inline crypto "
                     "secure entity, the options are ignored" % port_name
                 )
-        by_port = {}
+        by_port = MacsecHw.lag_port_settings(config)
         for port_name, secys in secys_per_port.items():
             MacsecHw._validate_uniform(port_name, secys)
             attrs = dict(MacsecHw._PORT_DEFAULTS)
@@ -228,7 +230,9 @@ class MacsecHw(Base):
             side = (
                 static_key.get(direction) if static_key is not None else None
             )
-            channels = side.get("secure_channels") if side is not None else None
+            channels = (
+                side.get("secure_channels") if side is not None else None
+            )
             if channels is None or len(channels) == 0:
                 counts.append(0)
             else:
@@ -245,12 +249,15 @@ class MacsecHw(Base):
 
     @staticmethod
     def _validate_uniform(port_name, secys):
-        """The secure entities on one port must agree on these settings, 
+        """The secure entities on one port must agree on these settings,
         i.e., encrypt_interface_vlans, rekey mode
         and behaviour and the SAK counts."""
         checks = (
             ("encrypt_interface_vlans", MacsecHw._encrypt_interface_vlans),
-            ("static_key tx rekey mode and behaviour", MacsecHw._rekey_signature),
+            (
+                "static_key tx rekey mode and behaviour",
+                MacsecHw._rekey_signature,
+            ),
             ("static_key Tx and Rx SAK counts", MacsecHw._sak_counts),
         )
         for label, getter in checks:
@@ -337,6 +344,33 @@ class MacsecHw(Base):
                 type_of_ca.choice or "pairwise_ca"
             ]
         return attrs
+
+    @staticmethod
+    def lag_port_settings(config):
+        """Per port settings of LAG member ports that carry macsec. The LAG
+        model has no per port options, so these are the values the OTG
+        hardware implementation uses: SCI system id as Rx SC identifier,
+        pairwise CA, one CA and one DUT Tx SC per CA, SecTAG offset 12."""
+        by_port = {}
+        for lag in items(config.lags):
+            for port in items(lag.get("ports")):
+                if port.get("macsec") is None:
+                    continue
+                attrs = dict(MacsecHw._PORT_DEFAULTS)
+                attrs.update(
+                    {
+                        "RxScIdentifyingField": MacsecHw._RX_SC_IDENTIFYING_FIELD[
+                            "sci_system_id"
+                        ],
+                        "MaxCaCount": MacsecHw._MAX_CA_COUNT["one"],
+                        "TypeOfCa": MacsecHw._TYPE_OF_CA["pairwise_ca"],
+                        "MaxDutTxScPerCa": 1,
+                    }
+                )
+                # per port globals are indexed by topology port, a LAG's
+                # topology is named after the LAG
+                by_port[lag.get("name")] = attrs
+        return by_port
 
     @staticmethod
     def apply_port_settings(ixnetwork, config):

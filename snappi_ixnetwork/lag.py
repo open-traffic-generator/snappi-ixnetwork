@@ -1,6 +1,7 @@
 import json
 from snappi_ixnetwork.timer import Timer
 from snappi_ixnetwork.exceptions import SnappiIxnException
+from snappi_ixnetwork.device.lag_macsec import LagMacsec
 
 
 class Lag(object):
@@ -100,6 +101,8 @@ class Lag(object):
             self._ethernet_config()
         with Timer(self._api, "Lag Protocol Configuration"):
             self._protocol_config()
+        with Timer(self._api, "Lag MACsec Configuration"):
+            self._macsec_config()
 
     def _import(self, imports):
         if len(imports) > 0:
@@ -356,6 +359,123 @@ class Lag(object):
                     )
 
         self._import(imports)
+
+    def _macsec_config(self):
+        """Hardware MACsec on LAG member ports. Validated beforehand by
+        LagMacsec.validate. The LAG has to carry the protocol
+        (LagMode.LagL23Protocol) before the macsec node exists, so the push
+        is in three steps: protocol, node, SAK pools."""
+        lags = [lag for lag in self._lags_config if LagMacsec.has_macsec(lag)]
+        if len(lags) == 0:
+            return
+        ixn_lags = self._select_lags()
+        for lag in lags:
+            ports = lag.ports
+            lag_xpath = ixn_lags[lag.name]["xpath"]
+            ixn_lag = self._ixn_lag.find(
+                Name="^%s$" % self._api.special_char(lag.name)
+            )
+            mka = LagMacsec.key_protocol(ports[0]) == "mka"
+            self._import_checked(
+                LagMacsec.l23_protocol_imports(lag_xpath, mka=mka), lag.name
+            )
+            ixn_eth = ixn_lag.ProtocolStack.find().Ethernet.find()
+            ixn_macsec = ixn_eth.Macsec.find()
+            if len(ixn_macsec) == 0:
+                raise SnappiIxnException(
+                    500,
+                    "Lag %s: IxNetwork did not create the macsec node after "
+                    "LagL23Protocol was set" % lag.name,
+                )
+            node_imports = LagMacsec.node_imports(lag_xpath, ports)
+            self._import_checked(node_imports, lag.name)
+            try:
+                self._warn_unapplied(
+                    lag.name,
+                    ixn_eth.Macsec.find(),
+                    lag_xpath + "/protocolStack/ethernet[1]/macsec[1]",
+                    node_imports,
+                )
+            except Exception as err:
+                self._api.warning(
+                    "Lag %s: could not read back the macsec values: %s"
+                    % (lag.name, err)
+                )
+            if mka:
+                self._mka_config(lag, ixn_eth, lag_xpath)
+            else:
+                self._import_checked(
+                    LagMacsec.sak_pool_imports(lag_xpath, ports), lag.name
+                )
+
+    def _mka_config(self, lag, ixn_eth, lag_xpath):
+        """MKA node of a LAG: the node, then its CAK cache and Tx channels
+        (they exist once the node has its counts)."""
+        if len(ixn_eth.Mka.find()) == 0:
+            raise SnappiIxnException(
+                500,
+                "Lag %s: IxNetwork did not create the mka node after "
+                "LagL23Protocol was set" % lag.name,
+            )
+        imports, children = LagMacsec.mka_imports(lag_xpath, lag.ports)
+        self._import_checked(imports, lag.name)
+        child_imports = LagMacsec.mka_child_imports(lag_xpath, children)
+        self._import_checked(child_imports, lag.name)
+        try:
+            self._read_back_mka(
+                lag.name, ixn_eth, lag_xpath, imports, child_imports, children
+            )
+        except Exception as err:
+            self._api.warning(
+                "Lag %s: could not read back the MKA values: %s"
+                % (lag.name, err)
+            )
+
+    def _read_back_mka(
+        self, lag_name, ixn_eth, lag_xpath, imports, child_imports, children
+    ):
+        node_xpath = lag_xpath + "/protocolStack/ethernet[1]/mka[1]"
+        ixn_mka = ixn_eth.Mka.find()
+        self._warn_unapplied(lag_name, ixn_mka, node_xpath, imports)
+        for name in children:
+            self._warn_unapplied(
+                lag_name,
+                getattr(ixn_mka, name[0].upper() + name[1:]).find(),
+                "%s/%s[1]" % (node_xpath, name),
+                child_imports,
+            )
+
+    def _warn_unapplied(self, lag_name, ixn_node, node_xpath, imports):
+        """ImportConfig returns no errata for a value it ignores (a plain
+        value for a multivalue attribute), so read back what was written
+        and warn about any difference. Never fails the push."""
+        requested = LagMacsec.requested_values(imports, node_xpath)
+        read = {}
+        for attribute in requested:
+            prop = getattr(
+                ixn_node, attribute[0].upper() + attribute[1:], None
+            )
+            if prop is None or not hasattr(prop, "Values"):
+                continue
+            try:
+                read[attribute] = prop.Values
+            except Exception as err:
+                self._api.warning(
+                    "Lag %s: could not read back %s: %s"
+                    % (lag_name, attribute, err)
+                )
+        for message in LagMacsec.unapplied(requested, read):
+            self._api.warning(
+                "Lag %s: value not applied, %s" % (lag_name, message)
+            )
+
+    def _import_checked(self, imports, lag_name):
+        if not self._import(imports):
+            raise SnappiIxnException(
+                500,
+                "Lag %s: IxNetwork rejected the MACsec configuration, see "
+                "the warnings" % lag_name,
+            )
 
     def _process_vlans(self, ports):
         vlan_count = -1

@@ -6,6 +6,7 @@ from snappi_ixnetwork.logger import get_ixnet_logger
 from snappi_ixnetwork.exceptions import SnappiIxnException
 from snappi_ixnetwork.customfield import CustomField
 from snappi_ixnetwork.device.macsec import Macsec
+from snappi_ixnetwork.device.lag_macsec import LagMacsec
 from snappi_ixnetwork.device.rocev2 import RoCEv2
 
 
@@ -1491,6 +1492,7 @@ class TrafficItem(CustomField):
                 )
             ixn_traffic_item = ixn_traffic_item.get("trafficItem")
             tr_json = {"traffic": {"xpath": "/traffic", "trafficItem": []}}
+            self._ensure_lag_member_levels(ixn_traffic_item)
             for i, flow in enumerate(self._config.flows):
                 tr_item = {"xpath": ixn_traffic_item[i]["xpath"]}
                 if ixn_traffic_item[i].get("configElement") is None:
@@ -1538,7 +1540,10 @@ class TrafficItem(CustomField):
                         ixn_traffic_item[i]["configElement"]
                     ):
                         stack = self._configure_packet(
-                            ce["stack"], self._flows_packet[i]
+                            ce["stack"],
+                            self._flows_packet[i],
+                            self._lag_flow_members(flow),
+                            flow.name,
                         )
                         tr_item["configElement"][ind]["stack"] = stack
                 elif flow.tx_rx.choice == "port" and self._flows_packet[i]:
@@ -1928,7 +1933,130 @@ class TrafficItem(CustomField):
         if self._api._traffic.EnableMinFrameSize != enable_min_frame_size:
             self._api._traffic.EnableMinFrameSize = enable_min_frame_size
 
-    def _configure_packet(self, ixn_stack, snappi_packet):
+    # MacsecHw header metadata of the member ports of a LAG. IxNetwork
+    # builds it with the stack, one level per member.
+    _LAG_META_PREFIX = (
+        "MacsecHw.header.lagMemberPortsMetadata.lagMemberPortMetadata."
+    )
+
+    @staticmethod
+    def _stack_type(ixn_stack):
+        return ixn_stack["xpath"].split(" = ")[-1].strip("']").split("-")[0]
+
+    @staticmethod
+    def _lag_meta_levels(ixn_stack):
+        """The member port metadata fields of a MacsecHw stack, one dict
+        {leaf name: field} per level, in level order. A level starts at its
+        lagMemberPortId field."""
+        prefix = TrafficItem._LAG_META_PREFIX
+        levels = []
+        for field in ixn_stack.get("field") or []:
+            alias = field["xpath"].split(" = ")[-1].strip("']")
+            if not alias.startswith(prefix):
+                continue
+            leaf = alias[len(prefix) :].rsplit("-", 1)[0]
+            if leaf == "lagMemberPortId":
+                levels.append({})
+            if len(levels) > 0:
+                levels[-1][leaf] = field
+        return levels
+
+    def _lag_flow_members(self, flow):
+        """Member metadata for a macsec flow over a LAG with more than one
+        member port, else None. A single member needs nothing: IxNetwork's
+        own values are used."""
+        lag = LagMacsec.flow_lag(self._config, flow)
+        if lag is None:
+            return None
+        members = LagMacsec.member_flow_metadata(lag)
+        return members if len(members) > 1 else None
+
+    def _lag_member_fields(self, ixn_stack, members, flow_name):
+        """Field values of the member port metadata, per level."""
+        levels = self._lag_meta_levels(ixn_stack)
+        if len(levels) != len(members):
+            raise SnappiIxnException(
+                500,
+                "Flow %s: IxNetwork has %d lagMemberPortMetadata levels in "
+                "the MacsecHw header, the LAG has %d macsec member ports"
+                % (flow_name, len(levels), len(members)),
+            )
+        fields = []
+        for level, member in zip(levels, members):
+            for leaf, value in member.items():
+                field = level.get(leaf)
+                if field is None:
+                    raise SnappiIxnException(
+                        500,
+                        "Flow %s: MacsecHw header has no %s field"
+                        % (flow_name, leaf),
+                    )
+                fields.append(
+                    {
+                        "xpath": field["xpath"],
+                        "valueType": "singleValue",
+                        "singleValue": str(value),
+                        "activeFieldChoice": False,
+                        "auto": False,
+                    }
+                )
+        return fields
+
+    def _ensure_lag_member_levels(self, ixn_traffic_item):
+        """Make the MacsecHw header of macsec flows over a multi member LAG
+        have one metadata level per member. IxNetwork may already create
+        them. When it has fewer, ask it to add levels (the field operation
+        addLevel on the group's first field), then read the stacks again.
+        _lag_member_fields fails clearly if the count is still wrong."""
+        for i, flow in enumerate(self._config.flows):
+            members = self._lag_flow_members(flow)
+            if members is None:
+                continue
+            for ce in ixn_traffic_item[i].get("configElement") or []:
+                stack = None
+                for candidate in ce.get("stack") or []:
+                    if self._stack_type(candidate) == "MacsecHw":
+                        stack = candidate
+                if stack is None:
+                    raise SnappiIxnException(
+                        500,
+                        "Flow %s has a macsec header over a LAG, but "
+                        "IxNetwork did not add a MacsecHw header. Check that "
+                        "MACsec is running on the LAG" % flow.name,
+                    )
+                levels = self._lag_meta_levels(stack)
+                if len(levels) == 0 or len(levels) >= len(members):
+                    continue
+                first = levels[0]["lagMemberPortId"]
+                for _ in range(len(members) - len(levels)):
+                    self._add_member_level(first, flow.name)
+                ce["stack"] = self._select_stacks(ce["xpath"])
+
+    def _add_member_level(self, field, flow_name):
+        href = field.get("href")
+        if href is None:
+            raise SnappiIxnException(
+                500,
+                "Flow %s: cannot add a lagMemberPortMetadata level, the "
+                "field has no href" % flow_name,
+            )
+        url = "%s/operations/addlevel" % href
+        self._api._request("POST", url, {"arg1": href})
+
+    def _select_stacks(self, ce_xpath):
+        ixn = self._api.assistant._ixnetwork
+        url, payload = self._get_search_payload(
+            ce_xpath,
+            "(?i)^(stack|field)$",
+            ["displayName", "valueFormat"],
+            [{"property": "name", "regex": ".*"}],
+        )
+        result = ixn._connection._execute(url, payload)
+        return result[0].get("stack") or []
+
+    def _configure_packet(
+        self, ixn_stack, snappi_packet, lag_members=None, flow_name=None
+    ):
         if len(snappi_packet) == 0:
             return
         stacks = []
@@ -1999,7 +2127,16 @@ class TrafficItem(CustomField):
                 self.logger.debug(
                     "Stack %s added by IxNetwork, appended as is" % stack
                 )
-                self._append_header(xpath, stacks)
+                header = self._append_header(xpath, stacks)
+                if stack == "MacsecHw" and lag_members is not None:
+                    macsec_stack = [
+                        s
+                        for s in ixn_stack
+                        if self._stack_type(s) == "MacsecHw"
+                    ][0]
+                    header["field"] = self._lag_member_fields(
+                        macsec_stack, lag_members, flow_name
+                    )
             elif stack in snappi_stack_names:
                 # Find the first unconsumed snappi_packet entry with this choice
                 pkt_hdr = None

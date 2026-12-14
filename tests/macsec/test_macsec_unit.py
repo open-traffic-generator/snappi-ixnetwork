@@ -631,18 +631,6 @@ def test_key_generation_on_different_ports_accepted():
 
 # LAG MACsec
 
-def test_lag_port_macsec_rejected():
-    config = snappi.Api().config()
-    lag = config.lags.add()
-    lag.name = "lag1"
-    lag_port = lag.ports.add()
-    lag_port.port_name = "p1"
-    lag_port.macsec.secure_entity.name = "lag_secy"
-    with pytest.raises(SnappiIxnException) as excinfo:
-        Macsec.validate_config(config)
-    assert _status(excinfo) == 400
-
-
 def test_lag_without_macsec_accepted():
     config = snappi.Api().config()
     lag = config.lags.add()
@@ -1086,3 +1074,15 @@ def test_every_device_is_built_when_helpers_iterate_the_config():
     for name in ("d1", "d2", "d3"):
         eth = env.ixn_ethernets[name + "_eth"]
         assert "macsec" in eth and "mka" in eth, name
+
+
+def test_gateway_mac_error_names_address_then_ethernet():
+    env = _Env()
+    device = env.device("d1")
+    device.ethernets[0].ipv4_addresses[0].gateway_mac.choice = "auto"
+    with pytest.raises(Exception) as excinfo:
+        env.build()
+    assert str(excinfo.value) == (
+        "IPv4 gateway static mac not configured for IPv4 address 1.1.1.1 "
+        "on ethernet d1_eth"
+    )
