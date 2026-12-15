@@ -9,7 +9,7 @@ fix leaves the field on IxNetwork auto-compute when the user did not set it,
 so IxNetwork derives the correct value (5 for a 20-byte header), matching
 ixia-c.
 
-Both checks below must pass for the test to pass:
+Two tests cover it (the wire one is marked e2e so CI skips it):
   1. IxNetwork config: read tcp.header.dataOffset back after set_config. The
      #718 defect is ValueType=singleValue, SingleValue=0, Auto=False; the fix
      makes it Auto=True (auto-compute) -- or an explicit value >= 5.
@@ -21,6 +21,9 @@ Both checks below must pass for the test to pass:
 An explicitly set tcp.data_offset is still honoured unchanged; the fix in
 _configure_stack_fields scopes the auto branch to unset fields only.
 """
+
+
+import pytest
 
 
 def _read_tcp_data_offset_field(api, flow_name):
@@ -106,22 +109,9 @@ def _tx_done(api, utils, packets):
     return all(f.frames_tx >= packets for f in flow_results)
 
 
-def test_tcp_data_offset_default(api, b2b_raw_config, utils):
-    """eth/ipv4/tcp flow with data_offset unset -> dataOffset not a fixed 0.
-
-    Setup (back-to-back, raw),
-    - one Ethernet/IPv4/TCP flow, tcp.data_offset left unset (the bug trigger)
-    - capture enabled on the rx port (from the b2b_raw_config fixture)
-
-    Validate (both required),
-    - tcp.header.dataOffset is NOT pushed as a fixed 0 with auto off, but left
-      on IxNetwork auto-compute (or an explicit valid length >= 5)
-    - the captured TCP frame carries data offset 5
-    """
-    packets = 100
-    size = 128
-
-    flow = b2b_raw_config.flows[0]
+def _build_flow(config, packets=100, size=128):
+    """eth/ipv4/tcp flow with tcp.data_offset deliberately NOT set."""
+    flow = config.flows[0]
     flow.packet.ethernet().ipv4().tcp()
     eth = flow.packet[0]
     ipv4 = flow.packet[1]
@@ -132,45 +122,15 @@ def test_tcp_data_offset_default(api, b2b_raw_config, utils):
     ipv4.dst.value = "10.10.10.2"
     tcp.src_port.value = 3000
     tcp.dst_port.value = 4000
-    # tcp.data_offset is deliberately NOT set
+    # tcp.data_offset is deliberately NOT set (the bug trigger)
     flow.duration.fixed_packets.packets = packets
     flow.size.fixed = size
     flow.rate.percentage = 10
     flow.metrics.enable = True
+    return flow
 
-    utils.start_traffic(api, b2b_raw_config)
 
-    # Check #1: what snappi-ixnetwork pushed for  tcp dataOffset (after set_config).
-    field = _read_tcp_data_offset_field(api, flow.name)
-
-    # Check #2: the data offset actually seen on the wire.
-    utils.wait_for(
-        lambda: _tx_done(api, utils, packets),
-        "all configured packets to be transmitted",
-        timeout_seconds=20,
-    )
-    utils.stop_traffic(api, b2b_raw_config)
-    captures = utils.get_all_captures(api, b2b_raw_config)
-    rx_name = b2b_raw_config.ports[1].name
-    frames = captures.get(rx_name, [])
-    data_offset = _first_tcp_data_offset(frames)
-
-    sep = "=" * 62
-    print("\n%s" % sep)
-    print("  issue #718: default TCP data_offset")
-    print("-" * 62)
-    if field is not None:
-        print(
-            "  IxNetwork field : ValueType=%s SingleValue=%s Auto=%s"
-            % (field["value_type"], field["single_value"], field["auto"])
-        )
-    print(
-        "  wire data offset: %s  (expect 5)"
-        % (data_offset if data_offset is not None else "n/a")
-    )
-    print(sep)
-
-    # Check #1 (IxNetwork config): not a fixed 0; on auto or an explicit >= 5.
+def _assert_not_fixed_zero(field):
     assert field is not None, (
         "could not read tcp.header.dataOffset back from IxNetwork"
     )
@@ -191,7 +151,46 @@ def test_tcp_data_offset_default(api, b2b_raw_config, utils):
         % (field["value_type"], field["single_value"], field["auto"])
     )
 
-    # Check #2 (wire): a TCP frame was captured and its data offset is 5.
+
+def test_tcp_data_offset_default(api, b2b_raw_config):
+    """eth/ipv4/tcp flow with data_offset unset -> dataOffset not a fixed 0.
+
+    Fast config-only check (runs in CI): after set_config, tcp.header.dataOffset
+    must be on IxNetwork auto-compute (or an explicit value >= 5), not a fixed 0.
+    """
+    flow = _build_flow(b2b_raw_config)
+    api.set_config(b2b_raw_config)
+    _assert_not_fixed_zero(_read_tcp_data_offset_field(api, flow.name))
+
+
+@pytest.mark.e2e
+def test_tcp_data_offset_default_wire(api, b2b_raw_config, utils):
+    """Same flow; the captured TCP frame must carry data offset 5.
+
+    Slow hardware check (~90s capture wait, needs the b2b link up), so it is
+    marked e2e and skipped by CI (-m "not e2e ...").
+    """
+    packets = 100
+    flow = _build_flow(b2b_raw_config, packets=packets)
+
+    utils.start_traffic(api, b2b_raw_config)
+    field = _read_tcp_data_offset_field(api, flow.name)
+    utils.wait_for(
+        lambda: _tx_done(api, utils, packets),
+        "all configured packets to be transmitted",
+        timeout_seconds=20,
+    )
+    utils.stop_traffic(api, b2b_raw_config)
+    captures = utils.get_all_captures(api, b2b_raw_config)
+    rx_name = b2b_raw_config.ports[1].name
+    data_offset = _first_tcp_data_offset(captures.get(rx_name, []))
+
+    print(
+        "\n  issue #718 wire data offset: %s (expect 5); IxNetwork field: %s"
+        % (data_offset if data_offset is not None else "n/a", field)
+    )
+
+    _assert_not_fixed_zero(field)
     assert data_offset is not None, (
         "issue #718: no IPv4/TCP frame captured on port %s; cannot verify "
         "the wire data offset (is the back-to-back link up?)" % rx_name

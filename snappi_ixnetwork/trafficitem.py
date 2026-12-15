@@ -2160,6 +2160,14 @@ class TrafficItem(CustomField):
                 if field in auto_to_def and is_raw_traffic is True
                 else False
             )
+            # Known limitation: "unset" is detected as get(field) is None.
+            # snappi creates a pattern lazily on first attribute access and
+            # fills it from its defaults (e.g. data_offset -> choice=value,
+            # value=0). So merely *reading* the attribute (without setting
+            # a value) makes it look user-set and the fixed default is pushed
+            # again. snappi gives no way to tell an accessed-only default
+            # from an explicit value (an explicit 0 is identical), so this
+            # is the best check available.
             if field in auto_when_unset and snappi_header.get(field) is None:
                 fields[ind]["valueType"] = "auto"
                 fields[ind]["auto"] = True
