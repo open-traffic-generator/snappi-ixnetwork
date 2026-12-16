@@ -466,6 +466,11 @@ class TrafficItem(CustomField):
         self.flows_has_latency = []
         self.flows_has_timestamp = []
         self.flows_has_loss = []
+        self.latency_mode = None
+        # packet headers of the flows that went through set_config, in
+        # config.flows order. Appended flows are not stored here, their
+        # headers are copied from the flow itself (_copy_packet).
+        self._flows_packet = []
         self.port_egress_only_tracking = {}
         self.logger = get_ixnet_logger(__name__)
         self._rocev2 = RoCEv2(self)
@@ -1451,16 +1456,18 @@ class TrafficItem(CustomField):
                     "must be unique for flow %s" % flow.name
                 )
 
+    def _copy_packet(self, flow):
+        """Copy of the packet headers of one flow"""
+        flow_packet = []
+        for pkt in flow.packet:
+            parent = pkt.parent.__deepcopy__(None)
+            head = parent.get(parent.choice)
+            head._parent = parent
+            flow_packet.append(head)
+        return flow_packet
+
     def copy_flow_packet(self, config):
-        self._flows_packet = []
-        for flow in config.flows:
-            flow_packet = []
-            for pkt in flow.packet:
-                parent = pkt.parent.__deepcopy__(None)
-                head = parent.get(parent.choice)
-                head._parent = parent
-                flow_packet.append(head)
-            self._flows_packet.append(flow_packet)
+        self._flows_packet = [self._copy_packet(flow) for flow in config.flows]
         return
 
     def config(self):
@@ -1476,6 +1483,13 @@ class TrafficItem(CustomField):
             self._config = self._api.snappi_config
             if len(self._config.flows) == 0:
                 self.remove_ixn_traffic()
+                # nothing is left of the previous config, so nothing of its
+                # packets or latency settings may reach a later append
+                self._flows_packet = []
+                self.flows_has_latency = []
+                self.flows_has_timestamp = []
+                self.flows_has_loss = []
+                self.latency_mode = None
                 return
             self.remove_ixn_traffic()
             self.copy_flow_packet(self._config)
@@ -3302,145 +3316,191 @@ class TrafficItem(CustomField):
 
     def append_configs(self, append_flows_config):
         """
-        Append the flows with list of flow objects
+        Append the flows with list of flow objects.
+
+        An entry either is applied completely or leaves the client config,
+        the traffic index and the chassis as they were.
         """
         for appcgfs in append_flows_config.config_append_list:
             self._validate_append_flows_config(appcgfs)
-
-            # Stop traffic before appending flows
-            start_states = [
-                "txStopWatchExpected",
-                "locked",
-                "started",
-                "startedWaitingForStats",
-                "startedWaitingForStreams",
-                "stoppedWaitingForStats",
-            ]
-            state = self._api._ixnetwork.Traffic.State
-            if state in start_states:
-                self._api._ixnetwork.Traffic.StopStatelessTrafficBlocking()
-            ixn = self._api.assistant._ixnetwork
-            myfilter = [{"property": "name", "regex": ".*"}]
-            url, payload = self._get_search_payload(
-                "/traffic",
-                "(?i)^(trafficItem|egressOnlyTracking|configElement|frameRate"
-                "|frameSize|framePayload|transmissionControl|stack|field|highLevelStream"
-                "|tracking|transmissionDistribution)$",
-                [
-                    "name",
-                    "trafficType",
-                    "type",
-                    "rate",
-                    "duration",
-                    "displayName",
-                    "valueFormat",
-                ],
-                myfilter,
+            saved = (
+                self.traffic_index,
+                list(self.flows_has_latency),
+                list(self.flows_has_timestamp),
+                list(self.flows_has_loss),
+                self.latency_mode,
             )
-            self.ixn_config = None
-            tr = self._append_flows_config(appcgfs)
-            imports = {}
-            imports["traffic"] = tr
-            self._importconfig(imports)
-            ixn_traffic_item = ixn._connection._execute(url, payload)[0]
-            index = self.traffic_index
-            self.flows_has_latency = []
-            self.flows_has_timestamp = []
-            self.flows_has_loss = []
-            self.latency_mode = None
-            if ixn_traffic_item.get("trafficItem") is None:
-                raise SnappiIxnException(
-                    500,
-                    "IxNetwork did not return a trafficItem after Generate(); "
-                    "verify that traffic endpoints are correctly configured.",
+            try:
+                self._append_entry(appcgfs)
+            except Exception:
+                self._rollback_append(appcgfs, saved)
+                raise
+
+    def _rollback_append(self, appcgfs, saved):
+        """Undo a failed append: the flows leave the client config, the
+        traffic items it created leave the chassis and the counters go
+        back to what they were."""
+        names = [flow.name for flow in appcgfs]
+        flows = self._api._config.flows
+        flows._items[:] = [f for f in flows._items if f.name not in names]
+        try:
+            for name in names:
+                items = self._api._ixnetwork.Traffic.TrafficItem.find(
+                    Name="^%s$" % self._api.special_char(name)
                 )
-            ixn_traffic_item = ixn_traffic_item.get("trafficItem")
-            tr_json = {"traffic": {"xpath": "/traffic", "trafficItem": []}}
-            len_app_cfg = len(appcgfs) + 1
-            for i, flow in enumerate(appcgfs):
-                tr_item = {
-                    "xpath": ixn_traffic_item[index - len_app_cfg + i]["xpath"]
-                }
-                if (
-                    ixn_traffic_item[index - len_app_cfg + i].get(
-                        "configElement"
-                    )
-                    is None
-                ):
-                    raise Exception(
-                        "Endpoints are not properly configured in IxNetwork"
-                    )
-                ce_xpaths = [
-                    {"xpath": ce["xpath"]}
-                    for ce in ixn_traffic_item[index - len_app_cfg + i][
+                if len(items) > 0:
+                    items.remove()
+            self._api._ixnetwork.Traffic.TrafficItem.find().refresh()
+        except Exception as err:
+            self.logger.warning(
+                "Could not remove traffic items %s after a failed append: %s"
+                % (names, err)
+            )
+        (
+            self.traffic_index,
+            self.flows_has_latency,
+            self.flows_has_timestamp,
+            self.flows_has_loss,
+            self.latency_mode,
+        ) = saved
+
+    def _append_entry(self, appcgfs):
+        # The flows are part of the config from the start: get_device_info,
+        # _configure_options and others read config.flows. append_configs
+        # takes them out again if anything below fails (_rollback_append).
+        self._api._config.flows._items.extend(appcgfs)
+        # Stop traffic before appending flows
+        start_states = [
+            "txStopWatchExpected",
+            "locked",
+            "started",
+            "startedWaitingForStats",
+            "startedWaitingForStreams",
+            "stoppedWaitingForStats",
+        ]
+        state = self._api._ixnetwork.Traffic.State
+        if state in start_states:
+            self._api._ixnetwork.Traffic.StopStatelessTrafficBlocking()
+        ixn = self._api.assistant._ixnetwork
+        myfilter = [{"property": "name", "regex": ".*"}]
+        url, payload = self._get_search_payload(
+            "/traffic",
+            "(?i)^(trafficItem|egressOnlyTracking|configElement|frameRate"
+            "|frameSize|framePayload|transmissionControl|stack|field|highLevelStream"
+            "|tracking|transmissionDistribution)$",
+            [
+                "name",
+                "trafficType",
+                "type",
+                "rate",
+                "duration",
+                "displayName",
+                "valueFormat",
+            ],
+            myfilter,
+        )
+        self.ixn_config = None
+        tr = self._append_flows_config(appcgfs)
+        imports = {}
+        imports["traffic"] = tr
+        self._importconfig(imports)
+        ixn_traffic_item = ixn._connection._execute(url, payload)[0]
+        index = self.traffic_index
+        # the latency, timestamp and loss state of the flows already
+        # configured stays, the appended flows add to it
+        if ixn_traffic_item.get("trafficItem") is None:
+            raise SnappiIxnException(
+                500,
+                "IxNetwork did not return a trafficItem after Generate(); "
+                "verify that traffic endpoints are correctly configured.",
+            )
+        ixn_traffic_item = ixn_traffic_item.get("trafficItem")
+        tr_json = {"traffic": {"xpath": "/traffic", "trafficItem": []}}
+        len_app_cfg = len(appcgfs) + 1
+        for i, flow in enumerate(appcgfs):
+            tr_item = {
+                "xpath": ixn_traffic_item[index - len_app_cfg + i]["xpath"]
+            }
+            if (
+                ixn_traffic_item[index - len_app_cfg + i].get(
+                    "configElement"
+                )
+                is None
+            ):
+                raise Exception(
+                    "Endpoints are not properly configured in IxNetwork"
+                )
+            ce_xpaths = [
+                {"xpath": ce["xpath"]}
+                for ce in ixn_traffic_item[index - len_app_cfg + i][
+                    "configElement"
+                ]
+            ]
+            tr_item["configElement"] = ce_xpaths
+            self._configure_size(
+                tr_item["configElement"], flow.get("size", True)
+            )
+            self._configure_rate(
+                tr_item["configElement"], flow.get("rate", True)
+            )
+            self._configure_payload(
+                tr_item["configElement"], flow.get("payload", True)
+            )
+            # IxNetwork does not generate highLevelStream entries for VXLAN
+            # traffic items. Until IxNetwork resolves this, default the
+            # stream count to 1 when the key is absent.
+            if (
+                "highLevelStream"
+                not in ixn_traffic_item[index - len_app_cfg + i].keys()
+            ):
+                hl_stream_count = 1
+            else:
+                hl_stream_count = len(
+                    ixn_traffic_item[index - len_app_cfg + i][
+                        "highLevelStream"
+                    ]
+                )
+            self._configure_duration(
+                tr_item["configElement"],
+                hl_stream_count,
+                flow.get("duration", True),
+            )
+            # tr_type = ixn_traffic_item[i]["trafficType"]
+            if flow.tx_rx.choice == "device":
+                # the appended flow's own headers: _flows_packet only
+                # holds the flows of set_config
+                packet = self._copy_packet(flow)
+                for ind, ce in enumerate(
+                    ixn_traffic_item[index - len_app_cfg + i][
                         "configElement"
                     ]
-                ]
-                tr_item["configElement"] = ce_xpaths
-                self._configure_size(
-                    tr_item["configElement"], flow.get("size", True)
-                )
-                self._configure_rate(
-                    tr_item["configElement"], flow.get("rate", True)
-                )
-                self._configure_payload(
-                    tr_item["configElement"], flow.get("payload", True)
-                )
-                # IxNetwork does not generate highLevelStream entries for VXLAN
-                # traffic items. Until IxNetwork resolves this, default the
-                # stream count to 1 when the key is absent.
-                if (
-                    "highLevelStream"
-                    not in ixn_traffic_item[index - len_app_cfg + i].keys()
                 ):
-                    hl_stream_count = 1
-                else:
-                    hl_stream_count = len(
-                        ixn_traffic_item[index - len_app_cfg + i][
-                            "highLevelStream"
-                        ]
+                    stack = self._configure_packet(ce["stack"], packet)
+                    tr_item["configElement"][ind]["stack"] = stack
+
+            metrics = flow.get("metrics")
+            if metrics is not None and metrics.enable is True:
+                tr_item.update(
+                    self._configure_tracking(
+                        ixn_traffic_item[index - len_app_cfg + i]
                     )
-                self._configure_duration(
-                    tr_item["configElement"],
-                    hl_stream_count,
-                    flow.get("duration", True),
                 )
-                # tr_type = ixn_traffic_item[i]["trafficType"]
-                if flow.tx_rx.choice == "device":
-                    for ind, ce in enumerate(
-                        ixn_traffic_item[index - len_app_cfg + i][
-                            "configElement"
-                        ]
-                    ):
-                        stack = self._configure_packet(
-                            ce["stack"],
-                            self._flows_packet[index - len_app_cfg + i],
-                        )
-                        tr_item["configElement"][ind]["stack"] = stack
+                latency = metrics.get("latency")
+                if latency is not None and latency.enable is True:
+                    self.flows_has_latency.append(flow.name)
+                    self._process_latency(latency)
+                timestamps = metrics.get("timestamps")
+                if timestamps is True:
+                    self.flows_has_timestamp.append(flow.name)
+                loss = metrics.get("loss")
+                if loss is True:
+                    self.flows_has_loss.append(flow.name)
+            tr_json["traffic"]["trafficItem"].append(tr_item)
 
-                metrics = flow.get("metrics")
-                if metrics is not None and metrics.enable is True:
-                    tr_item.update(
-                        self._configure_tracking(
-                            ixn_traffic_item[index - len_app_cfg + i]
-                        )
-                    )
-                    latency = metrics.get("latency")
-                    if latency is not None and latency.enable is True:
-                        self.flows_has_latency.append(flow.name)
-                        self._process_latency(latency)
-                    timestamps = metrics.get("timestamps")
-                    if timestamps is True:
-                        self.flows_has_timestamp.append(flow.name)
-                    loss = metrics.get("loss")
-                    if loss is True:
-                        self.flows_has_loss.append(flow.name)
-                tr_json["traffic"]["trafficItem"].append(tr_item)
+            self._importconfig(tr_json)
 
-                self._importconfig(tr_json)
-
-                self._configure_options()
-                self._configure_latency()
+            self._configure_options()
+            self._configure_latency()
 
     def _append_flows_config(self, appcgfs):
         config = self._config
@@ -3537,7 +3597,7 @@ class TrafficItem(CustomField):
             tr["trafficItem"][-1]["trafficType"] = tr_type
             if tr_type == "raw":
                 tr["trafficItem"][-1]["configElement"] = self.config_raw_stack(
-                    tr_xpath, self._flows_packet[index]
+                    tr_xpath, self._copy_packet(flow)
                 )
             self.traffic_index += 1
             self.logger.debug(
@@ -3550,6 +3610,8 @@ class TrafficItem(CustomField):
         for i_flow in self._api._config.flows._items:
             initial_flownames.append(i_flow.name)
         errors = []
+        # no change to the config here: the flows join it once they are
+        # applied (_append_entry), so a failed append leaves it as it was
         for flow in append_flows_config:
             if flow.name in initial_flownames:
                 errors.append(
@@ -3557,8 +3619,7 @@ class TrafficItem(CustomField):
                         flow.name
                     )
                 )
-            else:
-                self._api._config.flows._items.append(flow)
+            initial_flownames.append(flow.name)
 
         if errors:
             raise SnappiIxnException(400, "{}".format(("\n").join(errors)))
