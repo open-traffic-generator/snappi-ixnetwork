@@ -23,3 +23,45 @@ Then as per below diagram we will check the relevant information which can be cl
 ### Compactor Diagram
 
 # ![diagram](compactor_diagram.PNG)
+
+
+### Keeping each device separate in the IxNetwork UI
+
+By default, when several devices in your configuration are set up the same way
+(for example, hosts that differ only in their VLAN, MAC address and IP
+address), snappi groups them into a single entry in the IxNetwork UI. The entry
+shows something like "3 devices". This keeps large configurations small and
+quick to load.
+
+The downside is that the devices can no longer be handled one at a time in the
+UI. For example, you cannot start or stop the protocols of just one of them.
+
+If you need each device to appear on its own, turn this grouping off before 
+applying your configuration:
+
+```python
+api = snappi.api(location="<chassis>", ext="ixnetwork")
+api.enable_device_compaction(False)
+api.set_config(config)
+```
+
+Each device then appears as its own entry in the UI, named after the device.
+
+Good to know:
+
+- Call it before `set_config`. The setting is read while the configuration
+  is being built, so calling it after `set_config` has no effect until the
+  next `set_config` call.
+- Only the grouping of devices is turned off. Route ranges inside a device
+  (for example BGP or ISIS routes) are still grouped.
+- Keeping devices separate means more objects to create in IxNetwork. On large
+  configurations (hundreds or thousands of devices) applying the configuration
+  takes longer. Leave the grouping on unless you need to work with devices
+  individually.
+- Do not use this together with port compaction
+  (`_enable_port_compaction(True)`). Port compaction combines ports that look
+  alike, which pulls the devices back into shared entries, so you will not get
+  one entry per device.
+- The setting belongs to the `api` object, not to the configuration. If you
+  reuse the same `api` object for another `set_config` call, the setting stays
+  as you left it.
