@@ -138,10 +138,17 @@ class Ngpf(Base):
             self._isis.config(device)
 
         # Compaction will take place in this order
-        # Step-1: Compact chain DGs
-        for chain_parent_dg in self._chain_parent_dgs:
-            self.compactor.compact(chain_parent_dg.get("deviceGroup"))
-            self._set_dev_compacted(chain_parent_dg.get("deviceGroup"))
+        # Steps 1, 3 and 4 merge sibling Device Groups. They are skipped
+        # when device compaction is disabled through
+        # api.enable_device_compaction(False), which leaves every OTG
+        # device as its own Device Group with multiplier = 1.
+        # Step-2 merges per-device VXLAN nodes rather than Device Groups,
+        # so it is unaffected by that option.
+        if self.api._device_compaction:
+            # Step-1: Compact chain DGs
+            for chain_parent_dg in self._chain_parent_dgs:
+                self.compactor.compact(chain_parent_dg.get("deviceGroup"))
+                self._set_dev_compacted(chain_parent_dg.get("deviceGroup"))
 
         # Step-2: Compact VXLAN
         source_interfaces = self._vxlan.source_interfaces
@@ -150,14 +157,15 @@ class Ngpf(Base):
         for v6_int in source_interfaces.ipv6:
             self.compactor.compact(v6_int.get("vxlanv6"))
 
-        # Step-3: First compact all loopback interfaces
-        for ix_parent_dg in self.loopback_parent_dgs:
-            self.compactor.compact(ix_parent_dg.get("deviceGroup"))
+        if self.api._device_compaction:
+            # Step-3: First compact all loopback interfaces
+            for ix_parent_dg in self.loopback_parent_dgs:
+                self.compactor.compact(ix_parent_dg.get("deviceGroup"))
 
-        # Step-4: Compact root Topology
-        for ixn_topo in self._ixn_topo_objects.values():
-            self.compactor.compact(ixn_topo.get("deviceGroup"))
-            self._set_dev_compacted(ixn_topo.get("deviceGroup"))
+            # Step-4: Compact root Topology
+            for ixn_topo in self._ixn_topo_objects.values():
+                self.compactor.compact(ixn_topo.get("deviceGroup"))
+                self._set_dev_compacted(ixn_topo.get("deviceGroup"))
 
         if self.api._port_compaction:
             self.compactor.compact(self._ixn_config.get("topology"), True)

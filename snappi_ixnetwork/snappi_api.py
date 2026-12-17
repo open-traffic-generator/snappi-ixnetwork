@@ -121,6 +121,7 @@ class Api(snappi.Api):
         self._mka = Mka(self)
         self._macsec = Macsec(self)
         self._port_compaction = False
+        self._device_compaction = True
 
         self._ixn_route_info = namedtuple(
             "IxnRouteInfo", ["ixn_obj", "index", "multiplier"]
@@ -151,6 +152,16 @@ class Api(snappi.Api):
 
     def _enable_port_compaction(self, _port_compaction=False):
         self._port_compaction = _port_compaction
+
+    def enable_device_compaction(self, _device_compaction=True):
+        if not isinstance(_device_compaction, bool):
+            raise SnappiIxnException(
+                400,
+                "enable_device_compaction expects a bool, got {0}".format(
+                    type(_device_compaction).__name__
+                ),
+            )
+        self._device_compaction = _device_compaction
 
     @property
     def snappi_config(self):
