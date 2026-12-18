@@ -14,7 +14,7 @@ IxNetwork, (one of) Keysight's implementation of [Open Traffic Generator](https:
 
 > The repository is under active development.
 
-To start contributing, please see [contributing.md](contributing.md).
+To start contributing, please see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Install on a client 
 
@@ -83,5 +83,4 @@ while True:
         break
 
 ```
-
 

@@ -100,7 +100,11 @@ class Settings(object):
 
     def register_pytest_command_line_options(self, parser):
         for key, val in object_dict_items(self):
-            parser.addoption("--%s" % key, action="store", default=None)
+            # explicit dest lets keys such as log_level share the dest of
+            # pytest's built-in options (e.g. --log-level) in newer pytest
+            parser.addoption(
+                "--%s" % key, action="store", default=None, dest=key
+            )
 
     def load_from_pytest_command_line(self, config):
         for key, val in object_dict_items(self):
@@ -361,6 +365,33 @@ def print_stats(port_stats=None,
         print(border)
         print("")
         print("")
+
+        has_pfc = any(
+            getattr(stat, "pfc", None) is not None
+            and len(stat.pfc.priority_groups) > 0
+            for stat in port_stats
+        )
+        if has_pfc:
+            row_format = "{:>15}" * 3
+            border = "-" * (15 * 3 + 5)
+            print("PFC Metrics")
+            print(border)
+            print(row_format.format("Port", "Priority Group", "Rx Frames"))
+            for stat in port_stats:
+                pfc = getattr(stat, "pfc", None)
+                if pfc is None:
+                    continue
+                for group in pfc.priority_groups:
+                    print(
+                        row_format.format(
+                            stat.name,
+                            group.priority_group,
+                            group.frames_rx,
+                        )
+                    )
+            print(border)
+            print("")
+            print("")
 
     if flow_stats is not None:
         row_format = "{:>20}" * 9
