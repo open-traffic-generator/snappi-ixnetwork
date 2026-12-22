@@ -121,6 +121,7 @@ class Api(snappi.Api):
         self._mka = Mka(self)
         self._macsec = Macsec(self)
         self._port_compaction = False
+        self._device_compaction = True
 
         self._ixn_route_info = namedtuple(
             "IxnRouteInfo", ["ixn_obj", "index", "multiplier"]
@@ -151,6 +152,31 @@ class Api(snappi.Api):
 
     def _enable_port_compaction(self, _port_compaction=False):
         self._port_compaction = _port_compaction
+
+    def enable_device_compaction(self, _device_compaction=True):
+        if not isinstance(_device_compaction, bool):
+            raise SnappiIxnException(
+                400,
+                "enable_device_compaction expects a bool, got {0}".format(
+                    type(_device_compaction).__name__
+                ),
+            )
+        self._device_compaction = _device_compaction
+
+    def _validate_compaction_options(self):
+        """Reject device compaction off combined with port compaction.
+
+        Port compaction merges whole topologies, which merges the Device
+        Groups inside them again, so the one Device Group per device layout
+        asked for by enable_device_compaction(False) would silently be lost.
+        """
+        if self._port_compaction and not self._device_compaction:
+            raise SnappiIxnException(
+                400,
+                "enable_device_compaction(False) cannot be combined with "
+                "port compaction: merging topologies would merge the Device "
+                "Groups again. Disable port compaction first.",
+            )
 
     @property
     def snappi_config(self):
@@ -283,6 +309,7 @@ class Api(snappi.Api):
 
     def set_config(self, config):
         """Set, update, append or delete the configuration"""
+        self._validate_compaction_options()
         try:
             if isinstance(config, (type(self._config_type), str)) is False:
                 raise TypeError(
