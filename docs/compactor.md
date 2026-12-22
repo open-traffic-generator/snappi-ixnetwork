@@ -58,10 +58,11 @@ Good to know:
   configurations (hundreds or thousands of devices) applying the configuration
   takes longer. Leave the grouping on unless you need to work with devices
   individually.
-- Do not use this together with port compaction
+- This cannot be combined with port compaction
   (`_enable_port_compaction(True)`). Port compaction combines ports that look
-  alike, which pulls the devices back into shared entries, so you will not get
-  one entry per device.
+  alike, which would pull the devices back into shared entries, so
+  `set_config` rejects the combination with an error. Turn port compaction off
+  first.
 - The setting belongs to the `api` object, not to the configuration. If you
   reuse the same `api` object for another `set_config` call, the setting stays
   as you left it.

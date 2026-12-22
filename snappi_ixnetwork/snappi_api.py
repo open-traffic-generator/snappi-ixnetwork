@@ -163,6 +163,21 @@ class Api(snappi.Api):
             )
         self._device_compaction = _device_compaction
 
+    def _validate_compaction_options(self):
+        """Reject device compaction off combined with port compaction.
+
+        Port compaction merges whole topologies, which merges the Device
+        Groups inside them again, so the one Device Group per device layout
+        asked for by enable_device_compaction(False) would silently be lost.
+        """
+        if self._port_compaction and not self._device_compaction:
+            raise SnappiIxnException(
+                400,
+                "enable_device_compaction(False) cannot be combined with "
+                "port compaction: merging topologies would merge the Device "
+                "Groups again. Disable port compaction first.",
+            )
+
     @property
     def snappi_config(self):
         return self._config
@@ -294,6 +309,7 @@ class Api(snappi.Api):
 
     def set_config(self, config):
         """Set, update, append or delete the configuration"""
+        self._validate_compaction_options()
         try:
             if isinstance(config, (type(self._config_type), str)) is False:
                 raise TypeError(

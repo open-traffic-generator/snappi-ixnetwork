@@ -1,15 +1,22 @@
 """Unit tests for the device compaction option (SNAP-51 / SNAP-75).
 
-Two things are covered:
+Four things are covered:
 
 1. The public ``Api.enable_device_compaction()`` contract - default,
    setter and argument validation.
-2. The ``Compactor`` behaviour that the option gates, including the fact
+2. ``set_config`` rejecting device compaction off combined with port
+   compaction, with a 400, before anything touches IxNetwork.
+3. The guards in ``Ngpf._configure_topology``: which compaction steps run
+   with device compaction on and off. Removing or inverting a guard fails
+   these tests.
+4. The ``Compactor`` behaviour that the option gates, including the fact
    that a Device Group with no twin keeps a scalar ``name`` and is never
    re-registered through ``set_scalable``. That is the state every Device
    Group lands in when compaction is disabled, which is why disabling it
    only needs the ``compact()`` calls to be skipped.
 """
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,6 +117,132 @@ def test_device_and_port_compaction_are_independent():
     api._enable_port_compaction(True)
     assert api._device_compaction is False
     assert api._port_compaction is True
+
+
+# ---------------------------------------------------------------------------
+# Port compaction combined with device compaction off
+# ---------------------------------------------------------------------------
+
+
+def test_set_config_rejects_device_compaction_off_with_port_compaction():
+    """Port compaction would merge the Device Groups again, so the
+    combination is refused with a 400 instead of silently giving merged
+    groups.
+    """
+    api = Api()
+    api._enable_port_compaction(True)
+    api.enable_device_compaction(False)
+
+    def must_not_be_reached(config):
+        pytest.fail("set_config went past the compaction validation")
+
+    api.config_ixnetwork = must_not_be_reached
+
+    with pytest.raises(SnappiIxnException) as err:
+        api.set_config(api.config())
+    assert err.value.status_code == 400
+    assert "port compaction" in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "port_compaction, device_compaction",
+    [(False, True), (False, False), (True, True)],
+)
+def test_other_compaction_combinations_are_accepted(
+    port_compaction, device_compaction
+):
+    api = Api()
+    api._enable_port_compaction(port_compaction)
+    api.enable_device_compaction(device_compaction)
+    api._validate_compaction_options()
+
+
+# ---------------------------------------------------------------------------
+# Guards in Ngpf._configure_topology
+# ---------------------------------------------------------------------------
+
+
+class RecordingCompactor(object):
+    """Stands in for Compactor and records which step called compact()."""
+
+    def __init__(self):
+        self.steps = []
+
+    def compact(self, roots, isTopoComp=False):
+        self.steps.append(roots[0]["step"])
+
+
+def node(step):
+    """A one-element list of nodes tagged with the compaction step."""
+    return [{"name": step, "step": step}]
+
+
+def run_configure_topology(device_compaction, port_compaction=False):
+    """Run Ngpf._configure_topology with everything before compaction
+    stubbed out, and return the compaction steps that ran, in order.
+    """
+    api = Api()
+    api.enable_device_compaction(device_compaction)
+    api._enable_port_compaction(port_compaction)
+    api._config = SimpleNamespace(devices=[])
+    api._topology = None
+    api._remove = lambda *args, **kwargs: None
+
+    ngpf = api.ngpf
+    ngpf.stop_topology = lambda: None
+    ngpf._ixn_config = {"xpath": "/", "topology": node("topologies")}
+
+    def configure_device_group(ixn_topos):
+        ngpf._chain_parent_dgs = [{"deviceGroup": node("chain_dgs")}]
+        ngpf.loopback_parent_dgs = [{"deviceGroup": node("loopback_dgs")}]
+        ngpf._ixn_topo_objects = {"p1": {"deviceGroup": node("topology_dgs")}}
+
+    ngpf._configure_device_group = configure_device_group
+    ngpf._vxlan = SimpleNamespace(
+        source_interfaces=SimpleNamespace(
+            ipv4=[{"vxlan": node("vxlan_v4")}],
+            ipv6=[{"vxlanv6": node("vxlan_v6")}],
+        )
+    )
+    ngpf.compactor = RecordingCompactor()
+
+    ngpf._configure_topology()
+    return ngpf.compactor.steps
+
+
+def test_all_compaction_steps_run_by_default():
+    """Default behaviour is unchanged: steps 1 to 4 all compact."""
+    assert run_configure_topology(device_compaction=True) == [
+        "chain_dgs",
+        "vxlan_v4",
+        "vxlan_v6",
+        "loopback_dgs",
+        "topology_dgs",
+    ]
+
+
+def test_device_group_steps_skipped_when_device_compaction_off():
+    """Steps 1, 3 and 4 merge Device Groups and must be skipped. Step 2
+    merges VXLAN nodes, not Device Groups, and must still run.
+    """
+    assert run_configure_topology(device_compaction=False) == [
+        "vxlan_v4",
+        "vxlan_v6",
+    ]
+
+
+def test_port_compaction_step_unchanged():
+    """Step 5 still follows _port_compaction when device compaction is on."""
+    assert run_configure_topology(
+        device_compaction=True, port_compaction=True
+    ) == [
+        "chain_dgs",
+        "vxlan_v4",
+        "vxlan_v6",
+        "loopback_dgs",
+        "topology_dgs",
+        "topologies",
+    ]
 
 
 # ---------------------------------------------------------------------------
