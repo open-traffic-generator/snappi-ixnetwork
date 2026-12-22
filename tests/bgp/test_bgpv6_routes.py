@@ -81,7 +81,14 @@ def test_bgpv6_routes(api, b2b_raw_config, utils):
     for bgp_res in results.bgpv6_metrics:
         for i, enum in enumerate(enums):
             val = expected_results[bgp_res.name][i]
-            assert getattr(bgp_res, enum) == val
+            if enum in ("routes_advertised", "routes_withdrawn"):
+                # Cumulative counters: protocols now negotiate during
+                # set_config (options.protocol_options.auto_start_all),
+                # so routes are already advertised by the time the
+                # metrics are read.  Only the floor is meaningful.
+                assert getattr(bgp_res, enum) >= val
+            else:
+                assert getattr(bgp_res, enum) == val
 
     req = api.metrics_request()
     req.choice = "bgpv6"
@@ -93,7 +100,14 @@ def test_bgpv6_routes(api, b2b_raw_config, utils):
     for bgp_res in results.bgpv6_metrics:
         for i, enum in enumerate(enums):
             val = expected_results[bgp_res.name][i]
-            assert getattr(bgp_res, enum) == val
+            if enum in ("routes_advertised", "routes_withdrawn"):
+                # Cumulative counters: protocols now negotiate during
+                # set_config (options.protocol_options.auto_start_all),
+                # so routes are already advertised by the time the
+                # metrics are read.  Only the floor is meaningful.
+                assert getattr(bgp_res, enum) >= val
+            else:
+                assert getattr(bgp_res, enum) == val
 
     req = api.metrics_request()
     req.choice = "bgpv6"
